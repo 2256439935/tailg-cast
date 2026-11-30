@@ -9,6 +9,7 @@ import com.tailg.probe.RootShell
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,6 +73,12 @@ object PrivKitBridge : CastEngine.DirectHelperProvider, RootShell.Executor {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    private val _connected = MutableStateFlow(false)
+    val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    private val _startupDone = MutableStateFlow(false)
+    val startupDone: StateFlow<Boolean> = _startupDone.asStateFlow()
+
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
 
@@ -102,19 +109,37 @@ object PrivKitBridge : CastEngine.DirectHelperProvider, RootShell.Executor {
                     appendLog("特权服务已连接: uid=${info.uid} pid=${info.pid}")
                     _lastError.value = null
                 }
+                val ok = info != null && runCatching { Privilege.pingServer() }.getOrDefault(false)
+                if (_connected.value != ok) _connected.value = ok
             }
         }
         scope.launch {
-            runCatching { PrivilegeUi.prepareExternalShellScript(uiConfig.manualShellScriptPath) }
-            runCatching { PrivilegeUi.startSilently(config = uiConfig) }
-            if (!isConnected()) {
-                tryAutoConnect()
+            // serverState 不变但 ping 结果会变（服务刚启动/被系统杀），定时刷新连接状态。
+            while (true) {
+                delay(2_000)
+                val ok = Privilege.serverState.value != null &&
+                    runCatching { Privilege.pingServer() }.getOrDefault(false)
+                if (_connected.value != ok) _connected.value = ok
+            }
+        }
+        scope.launch {
+            try {
+                runCatching { PrivilegeUi.prepareExternalShellScript(uiConfig.manualShellScriptPath) }
+                runCatching { PrivilegeUi.startSilently(config = uiConfig) }
+                if (!isConnected()) {
+                    tryAutoConnect()
+                }
+            } finally {
+                _startupDone.value = true
             }
         }
     }
 
-    fun isConnected(): Boolean =
-        Privilege.serverState.value != null && Privilege.pingServer()
+    fun isConnected(): Boolean {
+        val ok = Privilege.serverState.value != null && runCatching { Privilege.pingServer() }.getOrDefault(false)
+        if (_connected.value != ok) _connected.value = ok
+        return ok
+    }
 
     fun serverInfo(): PrivilegeServerInfo? =
         if (isConnected()) Privilege.serverState.value else null

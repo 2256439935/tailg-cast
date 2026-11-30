@@ -7,6 +7,7 @@ import com.tailg.probe.Config
 import com.tailg.probe.LogSink
 import com.tailg.probe.ProbeService
 import com.tailg.probe.RootShell
+import com.tailg.probe.WifiLink
 import com.tailg.protocol.Codec
 import com.tailg.protocol.RawFrame
 import com.tailg.protocol.ThemeFileProtocol
@@ -52,7 +53,9 @@ enum class ThemeServerAction {
  * 1) 17818: act=1 查询空间与残留任务 -> act=2 下发 task -> act=4 type=0 车辆条件检查
  * 2) 19000: 逐个文件发送 $FILE(0x01) 文件头 -> 等 item=12 crc=0 -> 发分片 $FILE(0x02) -> $FILE(0x03)
  *           -> 处理 item=13 loss 补包 -> 等 act=3 result=2 (切换下一文件) / result=0 (全部收齐)
- * 3) 17818: act=4 type=1 触发车机校验安装 -> 轮询 act=1 等待 upresult=0 -> act=6 完成清理
+ *           文件名必须是 <ThemeID>_<ver>_theme_<md5前10>_config.ini / _package.zip
+ * 3) 17818: act=4 type=0 复查车辆状态 -> act=4 type=1 触发校验安装
+ *           -> 轮询 act=1 等待 upresult=0 -> act=6 完成清理
  */
 class ThemeServer(
     private val ctx: Context,
@@ -68,11 +71,16 @@ class ThemeServer(
         fun onLog(line: String)
         fun onError(message: String)
         fun onDone()
+
+        /** 已把安装请求交给车机，车机随后会重启，结果无法在当前连接里确认。 */
+        fun onInstalledPending(message: String) {}
     }
 
     private data class IncomingJson(val port: Int, val json: JSONObject)
 
     private enum class FileResult { NEXT_FILE, DONE_ALL }
+
+    private enum class InstallState { SUCCESS, FAILED, SUBMITTED }
 
     private val config: Config = Config.load(ctx)
     private val totalBytes: Long = if (pkg != null) pkg.configFile.length() + pkg.packageFile.length() else 0L
@@ -80,6 +88,13 @@ class ThemeServer(
 
     @Volatile
     private var running = true
+
+    /** act=4 type=1 已返回 result=0，车机开始安装；此后的断连是重启，不是失败。 */
+    @Volatile
+    private var installSubmitted = false
+
+    @Volatile
+    private var cloudReported = false
 
     @Volatile
     private var controlSocket: Socket? = null
@@ -104,6 +119,7 @@ class ThemeServer(
     private val tucReady = CountDownLatch(1)
     private val events = LinkedBlockingQueue<IncomingJson>()
     private var watchdog: Thread? = null
+    private var heartbeatThread: Thread? = null
 
     fun start() {
         Thread({ run() }, "theme-upload").start()
@@ -127,12 +143,17 @@ class ThemeServer(
         closeQuietly(controlServer)
         closeQuietly(fileServer)
         watchdog?.interrupt()
+        heartbeatThread?.interrupt()
         LogSink.close()
     }
 
     private fun run() {
         try {
             LogSink.open(ctx.getExternalFilesDir(null) ?: ctx.filesDir)
+            if (!WifiLink.connected && !config.carSsid.isNullOrBlank()) {
+                logBoth("车机临时 Wi-Fi 未连接，自动请求连接 ${config.carSsid}")
+                WifiLink.connect(ctx.applicationContext, config.carSsid, config.carPass)
+            }
             bind()
             val targetPkg = pkg
             when (action) {
@@ -202,8 +223,24 @@ class ThemeServer(
                 }
             }
         } catch (t: Throwable) {
-            if (running) fail("上传失败：${t.message}")
+            if (running) {
+                if (installSubmitted && isConnectionLoss(t)) {
+                    logBoth("车机连接已断开（正在重启安装）：${t.message}")
+                    listener.onInstalledPending("安装已提交，仪表重启后请查看主题")
+                } else {
+                    fail("上传失败：${t.message}")
+                }
+            }
         }
+    }
+
+    private fun isConnectionLoss(t: Throwable): Boolean {
+        val m = (t.message ?: "").lowercase()
+        return t is java.io.IOException ||
+            "broken pipe" in m ||
+            "connection reset" in m ||
+            "socket closed" in m ||
+            "connection abort" in m
     }
 
     private fun bind() {
@@ -246,13 +283,53 @@ class ThemeServer(
             s.tcpNoDelay = true
             s.keepAlive = true
             s.soTimeout = 1000
-            controlOut = s.getOutputStream()
+            val out = s.getOutputStream()
+            controlOut = out
             listener.onLog("车机已连接 17818")
+            // 对齐官方 DeviceWrapper.java:54-57：17818 建连后主动发 TUC GET + 版本请求 + 设备类型
+            sendInitialHandshake(out)
+            startHeartbeat(out)
             controlConnected.countDown()
-            readLoop(17818, PushbackInputStream(s.getInputStream(), 8), controlOut!!, controlOutLock)
+            readLoop(17818, PushbackInputStream(s.getInputStream(), 8), out, controlOutLock)
         } catch (t: Throwable) {
             if (running) fail("17818 连接异常：${t.message}")
         }
+    }
+
+    private fun sendInitialHandshake(out: OutputStream) {
+        try {
+            sendJson(17818, out, controlOutLock, """{"msg_id":27,"func":"TUC","act":"GET"}""")
+            synchronized(controlOutLock) {
+                out.write(Codec.frame(1, 1, ByteArray(0)))
+                out.write(Codec.frame(1, 0x17, byteArrayOf(0, 0, 0, 2)))
+                out.flush()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 对齐官方 m5.java (DeviceWriter.java:44)：每 2000ms 主动发一次 02 01 心跳保活。 */
+    private fun startHeartbeat(out: OutputStream) {
+        heartbeatThread?.interrupt()
+        heartbeatThread = Thread({
+            val hb = Codec.frame(2, 1, ByteArray(0))
+            while (running && !installSubmitted) {
+                try {
+                    Thread.sleep(2000)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!running || installSubmitted) break
+                try {
+                    synchronized(controlOutLock) {
+                        out.write(hb)
+                        out.flush()
+                    }
+                } catch (_: Throwable) {
+                    break
+                }
+            }
+        }, "theme-17818-hb").apply { isDaemon = true; start() }
     }
 
     private fun acceptFiles() {
@@ -337,6 +414,10 @@ class ThemeServer(
             tucReady.countDown()
             return
         }
+        if (json.optString("func") == "TUC" && json.optString("act") == "SEND") {
+            tucReady.countDown()
+            return
+        }
         events.offer(IncomingJson(port, json))
     }
 
@@ -381,7 +462,15 @@ class ThemeServer(
             }
             listener.onLog("$port>> MAC")
         } else if (frame.type == 2 && frame.cmd == 1) {
-            // 心跳帧静默忽略，避免刷屏
+            // 必须回心跳 02 01，否则车机约 8 秒收不到心跳回包就会主动断掉 17818，
+            // 导致 28~30MB 大包刚传完（约 7s）就在 act=4 处超时无回包。
+            try {
+                synchronized(outLock) {
+                    output.write(Codec.frame(2, 1, ByteArray(0)))
+                    output.flush()
+                }
+            } catch (_: Throwable) {
+            }
         } else {
             listener.onLog("$port<< 二进制 ${frame.head()}")
         }
@@ -392,22 +481,24 @@ class ThemeServer(
 
         fun fmtMb(bytes: Long): String = if (bytes < 0) "$bytes" else "%.2f MB (%d B)".format(bytes / 1024.0 / 1024.0, bytes)
 
-        fun queryAct1(func: String): JSONObject? {
-            sendControlJson("""{"msg_id":27,"func":"$func","act":1}""")
+        fun queryAct1(func: String, extra: String = ""): JSONObject? {
+            sendControlJson("""{"msg_id":27,"func":"$func","act":1$extra}""")
             val resp = awaitJson(5_000) {
                 it.json.optString("func") == func && it.json.optInt("act") == 1
             }?.json
             if (resp == null) {
-                listener.onLog("$func act=1 无响应")
+                logBoth("$func act=1 无响应")
                 return null
             }
             val disk = resp.optLong("diskspace", -999)
             val theme = resp.optLong("themespace", -999)
             val spst = resp.optInt("spst", -1)
             val task = resp.optString("task", "")
+            val file = resp.optString("file", "")
+            val fileSize = resp.optLong("filesize", 0)
             val upres = resp.optInt("upresult", -1)
             logBoth(
-                "$func act=1: diskspace=${fmtMb(disk)}, themespace=${fmtMb(theme)}, spst=$spst, task=$task, upresult=$upres | raw=$resp",
+                "$func act=1: diskspace=${fmtMb(disk)}, themespace=${fmtMb(theme)}, spst=$spst, task=$task, file=$file ($fileSize B), upresult=$upres | raw=$resp",
             )
             return resp
         }
@@ -421,36 +512,62 @@ class ThemeServer(
             Thread.sleep(150)
         }
 
-        queryAct1("THEME")
+        val before = queryAct1("THEME")
+        val beforeDisk = before?.optLong("diskspace", -1) ?: -1L
         sendAct("THEME", 5)
         sendAct("THEME", 6)
-        queryAct1("WALLPAPER")
-        sendAct("WALLPAPER", 5)
-        sendAct("WALLPAPER", 6)
 
+        // OTA 暂存区检查与清理（官方 ab.a(0) / ab.P() / ab.V()）
+        queryAct1("OTA", ""","type":0""")
+        sendAct("OTA", 5)
+        sendAct("OTA", 6)
+
+        // 清除车机骑行记录（官方 ab.d()）
+        sendControlJson("""{"msg_id":27,"func":"RIDE","act":"clean"}""")
+        val rideResp = awaitJson(2_000) {
+            it.json.optString("func") == "RIDE"
+        }?.json
+        logBoth("RIDE clean 回包：${rideResp?.toString() ?: "无回包"}")
+
+        // 告知车机 COREDUMP 错误日志已上报成功，触发清理（官方 ab.e(0) / OtaRequest.java:943）
+        sendControlJson("""{"msg_id":27,"func":"COREDUMP","act":"REQUEST","result":0}""")
+        val coredumpResp = awaitJson(2_000) {
+            it.json.optString("func") == "COREDUMP"
+        }?.json
+        logBoth("COREDUMP REQUEST(result=0) 回包：${coredumpResp?.toString() ?: "无回包"}")
+
+        // 官方 ab.i() / ab.h() 使用 msg_id=28 查询 userdata / ota_tmp
         for (diskFunc in listOf("UPDATE", "8773EWP_UPDATE")) {
-            sendControlJson("""{"msg_id":27,"func":"$diskFunc","act":"GET_DISKSPACE"}""")
+            sendControlJson("""{"msg_id":28,"func":"$diskFunc","act":"GET_DISKSPACE"}""")
             val diskResp = awaitJson(2_000) {
                 it.json.optString("func") == diskFunc && it.json.optString("act") == "GET_DISKSPACE"
             }?.json
-            if (diskResp != null) {
-                logBoth("$diskFunc GET_DISKSPACE: $diskResp")
-            }
+            logBoth("$diskFunc(msg_id=28) GET_DISKSPACE: ${diskResp?.toString() ?: "无回包"}")
         }
 
         sendControlJson("""{"msg_id":27,"func":"INSIDENAVI","CMD":"pull_cityList"}""")
         val cityResp = awaitJson(2_500) {
             it.json.optString("func") == "INSIDENAVI"
         }?.json
-        if (cityResp != null) {
-            logBoth("INSIDENAVI pull_cityList: $cityResp")
-        }
+        logBoth("INSIDENAVI pull_cityList: ${cityResp?.toString() ?: "无回包"}")
 
-        val after = queryAct1("THEME")
+        sendControlJson("""{"msg_id":27,"func":"INSIDENAVI","CMD":"remove_cache"}""")
+        val rmCacheResp = awaitJson(2_500) {
+            it.json.optString("func") == "INSIDENAVI"
+        }?.json
+        logBoth("INSIDENAVI remove_cache: ${rmCacheResp?.toString() ?: "无回包"}")
+
+        // WALLPAPER 放最后（1.0.3 固件不支持，无响应）
+        queryAct1("WALLPAPER")
+        sendAct("WALLPAPER", 5)
+        sendAct("WALLPAPER", 6)
+
+        val after = queryAct1("THEME") ?: queryAct1("OTA", ""","type":0""")
         val summary = if (after != null) {
             val disk = after.optLong("diskspace", -1)
             val theme = after.optLong("themespace", -1)
-            "清理后可用: ${fmtMb(disk)} · 主题占用: ${fmtMb(theme)}"
+            val delta = if (beforeDisk >= 0 && disk >= 0) disk - beforeDisk else 0L
+            "清理后可用: ${fmtMb(disk)}（变化 ${if (delta >= 0) "+" else ""}$delta B）· 主题占用: ${fmtMb(theme)}"
         } else {
             "清理指令已发送（详见日志）"
         }
@@ -573,7 +690,11 @@ class ThemeServer(
     }
 
     private fun runStateMachine(pkg: ThemePackageInfo) {
-        val taskId = pkg.md5.take(20).ifBlank { "10000c21f4237b145a98" }
+        fun fmtMb(bytes: Long): String = if (bytes < 0) "$bytes" else "%.2f MB".format(bytes / 1024.0 / 1024.0)
+        val taskId = pkg.md5.ifBlank { pkg.packageMd5 }.take(20).ifBlank { "10000c21f4237b145a98" }
+        if (!pkg.md5Matched) {
+            logBoth("警告：config.ini 里的 Md5 与 package.zip 实际 MD5 不一致，车机可能校验失败")
+        }
 
         // 1. act=1 查询车机存储空间与残留任务
         step(1, "${mode.func} act=1 查询空间与状态")
@@ -582,6 +703,25 @@ class ThemeServer(
         val spst = act1.optInt("spst", 0)
         if (diskSpace == -1L || spst == 1) {
             fail("车机存储空间不足或磁盘异常（diskspace=$diskSpace, spst=$spst）")
+            return
+        }
+        // 按官方 ThemeDetailActivity 的算法：
+        //   sendSize = themeFileSize + iniFileSize
+        //   installRequiredSize = totalFileSize + themeFileSize + iniFileSize
+        //   要求 diskspace > sendSize，且 diskspace + themespace > installRequiredSize
+        // 空间不足时车机可能卡在“主题UI换肤”动画里，直接阻止上传。
+        val configSize = pkg.configFile.length()
+        val sendSize = pkg.packageSize + configSize
+        val installSize = pkg.installSize.takeIf { it > 0 } ?: pkg.packageSize
+        val installRequired = installSize + configSize + sendSize
+        val themeSpace = act1.optLong("themespace", 0L).coerceAtLeast(0L)
+        val totalAvailable = diskSpace + themeSpace
+        if (diskSpace <= sendSize || totalAvailable <= installRequired) {
+            fail(
+                "车机空间不足：可用 ${fmtMb(diskSpace)} + 主题分区 ${fmtMb(themeSpace)}，" +
+                    "发送需 ${fmtMb(sendSize)}，安装需 ${fmtMb(installRequired)}；" +
+                    "已阻止上传，避免车机卡在换肤动画。请先清理车机主题暂存区，或改用精简主题",
+            )
             return
         }
 
@@ -604,7 +744,8 @@ class ThemeServer(
         step(3, "${mode.func} act=4 type=0 车辆条件检查")
         sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":4,"type":0}""")
         val act4Pre = awaitJson(10_000) {
-            it.json.optString("func") == mode.func && it.json.optInt("act") == 4
+            it.json.optString("func") == mode.func && it.json.optInt("act") == 4 &&
+                it.json.optInt("type", 0) == 0
         } ?: run {
             fail("等待车机状态检查 (act=4 type=0) 超时")
             return
@@ -612,31 +753,68 @@ class ThemeServer(
         val gears = act4Pre.json.optInt("gears", 0)
         val speed = act4Pre.json.optInt("speed", 0)
         val power = act4Pre.json.optInt("power", -1)
-        listener.onLog("车机状态：power=$power, gears=$gears, speed=$speed")
+        val autoPowerOff = act4Pre.json.optInt("auto_power_off_state", 0)
+        logBoth("车机状态：power=$power, gears=$gears, speed=$speed, autoOff=$autoPowerOff")
         if (speed > 0) {
             fail("请先停车（当前车速 $speed）后再上传")
             return
         }
-        if (gears > 0) {
-            fail("请先挂入驻车/空档（gears=$gears）后再上传")
+        if (gears != -1 && gears != 0 && gears != 255) {
+            fail("请先挂入驻车/空档（当前 gears=$gears，有效值 -1/0/255）后再上传")
             return
+        }
+        if (autoPowerOff == 1) {
+            // 对齐官方 ThemeEventManager.autoOffPower() / ab.U()：防止安装中途自动下电
+            logBoth("检测到自动下电已开启，发送 OTA act=7 防休眠")
+            sendControlJson("""{"msg_id":27,"func":"OTA","act":7}""")
         }
 
         // 4. 19000 逐个传输 config.ini 与 package.zip
-        step(4, "19000 传输配置文件 ${pkg.configFile.name}")
-        val r1 = transferSingleFile(pkg.configFile, pkg.configFile.name, isLast = false) ?: return
+        // 文件名必须符合官方 <ThemeID>_<ver>_theme_<md5前10>_config.ini / _package.zip，
+        // 车机靠文件名区分主题/壁纸和 config/package；用外层 zip 里的裸名会被当成“还没收齐”。
+        val (configName, packageName) = pkg.transferNames()
+        logBoth("上传文件名：$configName / $packageName")
+        step(4, "19000 传输配置文件 $configName")
+        val r1 = transferSingleFile(pkg.configFile, configName, isLast = false) ?: return
         if (r1 == FileResult.NEXT_FILE) {
-            step(5, "19000 传输资源包 ${pkg.packageName}")
-            transferSingleFile(pkg.packageFile, pkg.packageName, isLast = true) ?: return
+            step(5, "19000 传输资源包 $packageName")
+            val r2 = transferSingleFile(pkg.packageFile, packageName, isLast = true) ?: return
+            if (r2 == FileResult.NEXT_FILE) {
+                logBoth("车机收到 package 后仍回 result=2（还在等下一个文件），继续触发校验")
+            }
         }
 
-        // 5. act=4 type=1 触发校验与安装
-        step(6, "${mode.func} act=4 type=1 开始校验与安装")
+        // 5. 官方在文件收完后会再发一次 act=4 type=0 复查车辆状态，车机收到后才接受 type=1
+        step(6, "${mode.func} act=4 type=0 传输完成，复查车辆状态")
+        sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":4,"type":0}""")
+        val act4Post = awaitJson(10_000) {
+            it.json.optString("func") == mode.func && it.json.optInt("act") == 4 &&
+                it.json.optInt("type", 0) == 0
+        }
+        if (act4Post != null) {
+            val g = act4Post.json.optInt("gears", 0)
+            val v = act4Post.json.optInt("speed", 0)
+            logBoth("传输后车机状态：power=${act4Post.json.optInt("power", -1)}, gears=$g, speed=$v")
+            if (v > 0) {
+                fail("传输完成但车辆在移动（speed=$v），未触发安装")
+                return
+            }
+            if (g != -1 && g != 0 && g != 255) {
+                fail("传输完成但车辆不在驻车/空档（gears=$g），未触发安装")
+                return
+            }
+        } else {
+            logBoth("未收到传输后复查回包，直接触发校验安装")
+        }
+
+        // 6. act=4 type=1 触发校验与安装
+        step(7, "${mode.func} act=4 type=1 开始校验与安装")
         sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":4,"type":1}""")
-        val act4Install = awaitJson(15_000) {
-            it.json.optString("func") == mode.func && it.json.optInt("act") == 4
+        val act4Install = awaitJson(30_000) {
+            it.json.optString("func") == mode.func && it.json.optInt("act") == 4 &&
+                it.json.optInt("type", 1) == 1
         } ?: run {
-            fail("等待车机校验安装 (act=4 type=1) 超时")
+            fail("等待车机校验安装 (act=4 type=1) 30 秒超时；车机可能仍在处理上一次失败任务，请断电重启仪表后再试")
             return
         }
         val installRet = act4Install.json.optInt("result", 0)
@@ -645,23 +823,33 @@ class ThemeServer(
             return
         }
 
-        // 6. 等待车机合成安装完成（官方约 21~25 秒后通过 act=1 轮询 upresult=0）
-        step(7, "车机校验完成，正在安装${mode.label}…")
-        if (!waitInstallComplete()) return
-
-        sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":6}""")
-        listener.onProgress("安装完成", totalBytes, totalBytes)
-        listener.onState("${mode.label}安装成功")
-        listener.onDone()
-        stop()
+        // 7. 等待车机合成安装完成（官方 21~25 秒后才会给出 upresult）
+        installSubmitted = true
+        step(8, "车机校验完成，正在安装${mode.label}…")
+        when (waitInstallComplete(taskId)) {
+            InstallState.SUCCESS -> {
+                sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":6}""")
+                reportCloud(true)
+                listener.onProgress("安装完成", totalBytes, totalBytes)
+                listener.onState("${mode.label}安装成功")
+                listener.onDone()
+                stop()
+            }
+            InstallState.FAILED -> return
+            InstallState.SUBMITTED -> {
+                stop()
+            }
+        }
     }
 
     private fun sendAndAwaitAct1(func: String): JSONObject? {
         repeat(4) {
             if (!running) return null
             sendControlJson("""{"msg_id":27,"func":"$func","act":1}""")
+            // 车机只会用“当前活动任务”的 func 回包：壁纸任务没清掉时，
+            // 即使发的是 THEME，回包 func 也会是 WALLPAPER。不能按 func 过滤。
             val hit = awaitJson(2_500) {
-                it.json.optString("func") == func && it.json.optInt("act") == 1
+                it.json.optInt("act") == 1 && it.json.has("upresult")
             }?.json
             if (hit != null) return hit
         }
@@ -669,20 +857,41 @@ class ThemeServer(
     }
 
     private fun queryStatusAndClearStale(taskId: String): JSONObject? {
-        repeat(2) { attempt ->
+        repeat(3) { attempt ->
             val resp = sendAndAwaitAct1(mode.func) ?: run {
                 fail("等待车机响应 ${mode.func} act=1 超时（车机未应答或不支持 ${mode.func}）")
                 return null
             }
+            val respFunc = resp.optString("func").ifBlank { mode.func }
             val upresult = resp.optInt("upresult", -1)
             val oldTask = resp.optString("task", "")
-            val hasStale = (upresult == 2) ||
+            val hasStale = (upresult == 2 || upresult == 3) ||
                 (oldTask.isNotBlank() && oldTask != "NULL" && oldTask != taskId)
+            // 回包 func 和请求不一致，说明车机还卡在另一个任务（常见：WALLPAPER）。
+            if (respFunc != mode.func && hasStale) {
+                logBoth("车机当前任务是 $respFunc（task=$oldTask, upresult=$upresult），先清理")
+                sendControlJson("""{"msg_id":27,"func":"$respFunc","act":5}""")
+                awaitJson(5_000) { it.json.optInt("act") == 5 }
+                sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":5}""")
+                awaitJson(5_000) { it.json.optInt("act") == 5 }
+                Thread.sleep(300)
+                return@repeat
+            }
             if (attempt == 0 && hasStale) {
-                listener.onLog("车机有未完成任务 ($oldTask, upresult=$upresult)，发送 act=5 取消")
+                when (upresult) {
+                    0 -> logBoth("上一个${mode.label}任务已安装成功 (task=$oldTask)")
+                    1 -> logBoth("上一个${mode.label}任务安装失败 (task=$oldTask)")
+                    2 -> logBoth("车机仍在传输上一个任务 (task=$oldTask)，先取消")
+                    3 -> logBoth("车机已收齐上一个任务但未安装 (task=$oldTask)，先清理暂存区")
+                    else -> logBoth("车机有未完成任务 ($oldTask, upresult=$upresult)，发送 act=5 取消")
+                }
                 sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":5}""")
                 awaitJson(8_000) {
-                    it.json.optString("func") == mode.func && it.json.optInt("act") == 5
+                    it.json.optInt("act") == 5
+                }
+                if (upresult == 1 || upresult == 3) {
+                    sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":6}""")
+                    awaitJson(5_000) { it.json.optInt("act") == 6 }
                 }
                 Thread.sleep(300)
                 return@repeat
@@ -748,13 +957,14 @@ class ThemeServer(
                     continue
                 }
 
-                if (func == mode.func && act == 3) {
+                // 部分车机在 19000 文件校验后会在 17818 返回 func="OTA", act=3 (而非 func=mode.func)
+                if ((func == mode.func || func == "OTA") && act == 3) {
                     val res = j.optInt("result", -1)
                     return when (res) {
                         0 -> FileResult.DONE_ALL
                         2 -> if (isLast) FileResult.DONE_ALL else FileResult.NEXT_FILE
                         else -> {
-                            fail("车机文件校验失败 ($name, ${mode.func} act=3 result=$res)")
+                            fail("车机文件校验失败 ($name, $func act=3 result=$res)")
                             null
                         }
                     }
@@ -811,33 +1021,61 @@ class ThemeServer(
         }
     }
 
-    private fun waitInstallComplete(): Boolean {
-        val deadline = System.currentTimeMillis() + 90_000
-        var lastPoll = System.currentTimeMillis()
+    private fun waitInstallComplete(taskId: String): InstallState {
+        // 对齐官方 ThemeEventManager：合成保护窗口 21~25s，总超时 ~85s
+        val deadline = System.currentTimeMillis() + 85_000
+        var nextPoll = System.currentTimeMillis() + 22_000
+        var loggedBroken = false
         while (running && System.currentTimeMillis() < deadline) {
             val msg = events.poll(1000, TimeUnit.MILLISECONDS)
             if (msg != null) {
                 val j = msg.json
-                if (j.optString("func") == mode.func && j.optInt("act") == 1) {
+                if (j.optInt("act") == 1) {
+                    val func = j.optString("func")
                     val upresult = j.optInt("upresult", -1)
-                    if (upresult == 0) return true
-                    if (upresult == 1) {
-                        sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":5}""")
-                        fail("车机安装${mode.label}失败 (upresult=1)")
-                        return false
+                    val task = j.optString("task")
+                    if (func != mode.func) {
+                        logBoth("安装等待中收到 $func 状态（task=$task, upresult=$upresult），忽略")
+                    } else {
+                        when (upresult) {
+                            0 -> {
+                                logBoth("车机回报 upresult=0，${mode.label}安装成功（task=$task）")
+                                return InstallState.SUCCESS
+                            }
+                            1 -> {
+                                sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":5}""")
+                                fail("车机安装${mode.label}失败 (upresult=1, task=$task)；请断电重启仪表后再试")
+                                return InstallState.FAILED
+                            }
+                            2 -> logBoth("车机仍在传输 ($task)，继续等待")
+                            3 -> logBoth("车机传输完成 ($task)，等待安装结果")
+                            else -> logBoth("车机状态 task=$task, upresult=$upresult")
+                        }
                     }
                 }
             }
             val now = System.currentTimeMillis()
-            if (now - lastPoll >= 5000) {
-                lastPoll = now
-                sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":1}""")
+            if (now >= nextPoll) {
+                nextPoll = now + 5_000
+                try {
+                    sendControlJson("""{"msg_id":27,"func":"${mode.func}","act":1}""")
+                } catch (t: Throwable) {
+                    // 安装已受理后车机会重启并主动断开 17818；这不是上传失败。
+                    if (!loggedBroken) {
+                        loggedBroken = true
+                        logBoth("车机连接已断开（正在重启安装）：${t.message}")
+                    }
+                    if (running) {
+                        listener.onInstalledPending("安装已提交，仪表重启后请查看主题")
+                    }
+                    return InstallState.SUBMITTED
+                }
             }
         }
         if (running) {
-            fail("等待车机安装结果超时（90 秒），请查看车机仪表状态")
+            listener.onInstalledPending("安装已提交，但未收到仪表结果；请查看仪表是否已重启")
         }
-        return false
+        return InstallState.SUBMITTED
     }
 
     private fun awaitJson(timeoutMs: Long, predicate: (IncomingJson) -> Boolean): IncomingJson? {
@@ -856,8 +1094,8 @@ class ThemeServer(
     }
 
     private fun step(n: Int, text: String) {
-        listener.onState("步骤 $n/7：$text")
-        logBoth("步骤 $n/7：$text")
+        listener.onState("步骤 $n/8：$text")
+        logBoth("步骤 $n/8：$text")
     }
 
     private fun sendControlJson(json: String) {
@@ -892,6 +1130,7 @@ class ThemeServer(
     private fun fail(message: String) {
         if (!running) return
         running = false
+        reportCloud(false)
         LogSink.line("THEME_ERR", message)
         LogSink.close()
         listener.onError(message)
@@ -903,6 +1142,17 @@ class ThemeServer(
         closeQuietly(fileServer)
         controlConnected.countDown()
         fileConnected.countDown()
+    }
+
+    private fun reportCloud(success: Boolean) {
+        if (cloudReported) return
+        cloudReported = true
+        if (action != ThemeServerAction.UPLOAD || mode != ThemeUploadMode.THEME) return
+        val p = pkg ?: return
+        val task = p.md5.ifBlank { p.packageMd5 }.take(20)
+        if (task.isBlank()) return
+        listener.onLog(if (success) "正在向云端上报安装成功…" else "正在向云端上报安装失败…")
+        ThemeCloud.reportInstallResult(ctx, task, p.cloudThemeVersion(), success)
     }
 
     private fun closeQuietly(c: AutoCloseable?) {

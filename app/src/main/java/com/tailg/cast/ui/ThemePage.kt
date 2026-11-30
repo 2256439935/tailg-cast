@@ -1,20 +1,28 @@
 package com.tailg.cast.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,12 +31,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tailg.cast.R
 import com.tailg.cast.theme.ThemeUploadMode
+import com.tailg.cast.ui.theme.TailgTheme
 import com.tailg.protocol.ThemePackageInfo
 
 data class ThemeUiState(
@@ -40,6 +52,7 @@ data class ThemeUiState(
     val error: String = "",
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThemePage(
     pkg: ThemePackageInfo?,
@@ -58,26 +71,31 @@ fun ThemePage(
     onOverwriteWallpaperStaging: () -> Unit,
     onCleanNaviCache: () -> Unit,
 ) {
+    val sem = TailgTheme.colors
     var showDetails by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(false) }
     var confirmUpload by remember { mutableStateOf(false) }
+    var showRescue by remember { mutableStateOf(false) }
 
     SectionCard(
         title = "仪表主题与壁纸",
-        helpText = "请选择上传类型（仪表主题 THEME / 仪表壁纸 WALLPAPER）和外层 zip 包（内含 config.ini 与 package.zip）。上传期间会先停止投屏，建议提前备份原厂资源。",
+        iconPainter = painterResource(R.drawable.ic_ctrl_theme),
+        helpText = "请选择上传类型（仪表主题 / 仪表壁纸）和外层 zip 包（内含 config.ini 与 package.zip）。上传期间会先停止投屏，建议提前备份原厂资源。",
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ThemeUploadMode.entries.forEach { item ->
-                FilterChip(
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            ThemeUploadMode.entries.forEachIndexed { index, item ->
+                SegmentedButton(
                     selected = mode == item,
                     onClick = { onModeChange(item) },
                     enabled = !state.running && !busy,
-                    label = { Text("${item.label} (${item.func})") },
-                    modifier = Modifier.weight(1f),
-                )
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = ThemeUploadMode.entries.size,
+                    ),
+                    icon = {},
+                ) {
+                    Text(item.label, fontSize = 13.sp, maxLines = 1)
+                }
             }
         }
 
@@ -105,7 +123,7 @@ fun ThemePage(
                 horizontalArrangement = Arrangement.Center,
             ) {
                 CircularProgressIndicator(
-                    modifier = Modifier.height(22.dp),
+                    modifier = Modifier.size(22.dp),
                     strokeWidth = 2.dp,
                 )
             }
@@ -172,78 +190,100 @@ fun ThemePage(
                 color = MaterialTheme.colorScheme.error,
             )
         }
+
+        ActionRow(
+            "上传日志",
+            "${state.log.size} 条 · ${state.status}",
+        ) { showLog = true }
     }
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.errorContainer,
+        shape = RoundedCornerShape(16.dp),
+        color = sem.warnContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                "上传前确认",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 14.sp,
-                color = MaterialTheme.colorScheme.onErrorContainer,
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                Icons.Filled.Info,
+                contentDescription = null,
+                tint = sem.warnText,
+                modifier = Modifier.size(18.dp),
             )
-            Text(
-                "请确认主题适配当前车型，上传期间会暂停投屏。",
-                fontSize = 12.sp,
-                lineHeight = 19.sp,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "上传前确认",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "请确认主题适配当前车型，上传期间会暂停投屏。",
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 
     SectionCard(
         title = "空间诊断与急救",
-        helpText = "如果提示存储空间不足（官方安装要求剩余空间 > 54.83 MB），可依次尝试以下 5 种清理/覆盖方式：",
+        subtitle = if (showRescue) null else "如提示存储空间不足（需 > 54.8 MB），展开排查与清理工具",
+        helpText = "如果提示存储空间不足（官方安装要求剩余空间 > 54.83 MB），可依次尝试以下 5 种清理 / 覆盖方式：",
+        action = {
+            TextButton(onClick = { showRescue = !showRescue }) {
+                Text(if (showRescue) "收起" else "展开", fontSize = 13.sp)
+            }
+        },
     ) {
-        OutlinedButton(
-            onClick = onCheckAndClean,
-            enabled = !state.running && !busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-        ) { Text("1. 查询空间/分区 & 清理残留 (act=5/6)") }
+        AnimatedVisibility(visible = showRescue) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onCheckAndClean,
+                    enabled = !state.running && !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) { Text("1. 查询空间分区 & 清理残留任务") }
 
-        OutlinedButton(
-            onClick = onOverwriteThemeStaging,
-            enabled = !state.running && !busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-        ) { Text("2. 覆盖清理 THEME 暂存区 (不安装)") }
+                OutlinedButton(
+                    onClick = onOverwriteThemeStaging,
+                    enabled = !state.running && !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) { Text("2. 覆盖清理主题暂存区（不安装）") }
 
-        OutlinedButton(
-            onClick = onOverwriteWallpaperStaging,
-            enabled = !state.running && !busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-        ) { Text("3. 覆盖清理 WALLPAPER 暂存区 (不安装)") }
+                OutlinedButton(
+                    onClick = onOverwriteWallpaperStaging,
+                    enabled = !state.running && !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) { Text("3. 覆盖清理壁纸暂存区（不安装）") }
 
-        OutlinedButton(
-            onClick = onCleanNaviCache,
-            enabled = !state.running && !busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-        ) { Text("4. 清理车机导航缓存 & 查离线地图") }
+                OutlinedButton(
+                    onClick = onCleanNaviCache,
+                    enabled = !state.running && !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) { Text("4. 清理车机导航缓存 & 查离线地图") }
 
-        OutlinedButton(
-            onClick = onBuildTinyWallpaper,
-            enabled = !state.running && !busy,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-        ) { Text("5. 生成极小占位壁纸包 (~1KB 上传覆盖)") }
+                OutlinedButton(
+                    onClick = onBuildTinyWallpaper,
+                    enabled = !state.running && !busy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                ) { Text("5. 生成极小占位壁纸包 (~1KB 上传覆盖)") }
+            }
+        }
     }
-
-    ActionRow(
-        "上传日志",
-        "${state.log.size} 条 · ${state.status}",
-    ) { showLog = true }
 
     if (showDetails && pkg != null) {
         DetailDialog("主题包详情", onClose = { showDetails = false }) {
@@ -302,7 +342,7 @@ fun ThemePage(
                         fontSize = 14.sp,
                     )
                     Text(
-                        "协议：${mode.func} · " +
+                        "类型：${mode.label} · " +
                             "ThemeType ${pkg.themeType.ifBlank { "—" }} · " +
                             "StartVersion ${pkg.startVersion.ifBlank { "—" }}",
                         fontSize = 12.sp,

@@ -16,10 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -42,6 +46,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tailg.cast.VehicleStatus
 import com.tailg.cast.WgsGcj
+import com.tailg.cast.ui.theme.TailgTheme
 import com.tailg.probe.NavFavorites
 import java.util.Locale
 
@@ -57,6 +62,7 @@ fun VehicleMiniMap(
     onExpand: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val isDark = TailgTheme.colors.isDark
     val leafletCss = remember { readAsset(ctx, "leaflet/leaflet.css") }
     val leafletJs = remember { readAsset(ctx, "leaflet/leaflet.js") }
     val (gcjLat, gcjLon) = remember(lat, lon) { WgsGcj.toGcj(lat, lon) }
@@ -78,7 +84,14 @@ fun VehicleMiniMap(
                     webViewClient = WebViewClient()
                     loadDataWithBaseURL(
                         "https://localhost/",
-                        vehicleMapHtml(gcjLat, gcjLon, interactive = false, css = leafletCss, js = leafletJs),
+                        vehicleMapHtml(
+                            gcjLat,
+                            gcjLon,
+                            interactive = false,
+                            dark = isDark,
+                            css = leafletCss,
+                            js = leafletJs,
+                        ),
                         "text/html",
                         "UTF-8",
                         null,
@@ -88,7 +101,13 @@ fun VehicleMiniMap(
             },
             update = { web ->
                 web.evaluateJavascript(
-                    String.format(Locale.US, "if(window.updateCarPos){window.updateCarPos(%.6f,%.6f);}", gcjLat, gcjLon),
+                    String.format(
+                        Locale.US,
+                        "if(window.updateCarPos){window.updateCarPos(%.6f,%.6f);}if(window.setDarkMode){window.setDarkMode(%s);}",
+                        gcjLat,
+                        gcjLon,
+                        isDark,
+                    ),
                     null,
                 )
             },
@@ -146,6 +165,7 @@ fun VehicleMapDialog(
     val lat = status.latitude ?: return
     val lon = status.longitude ?: return
     val ctx = LocalContext.current
+    val isDark = TailgTheme.colors.isDark
     val leafletCss = remember { readAsset(ctx, "leaflet/leaflet.css") }
     val leafletJs = remember { readAsset(ctx, "leaflet/leaflet.js") }
     val (gcjLat, gcjLon) = remember(lat, lon) { WgsGcj.toGcj(lat, lon) }
@@ -153,7 +173,10 @@ fun VehicleMapDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -170,13 +193,23 @@ fun VehicleMapDialog(
                             webViewClient = WebViewClient()
                             loadDataWithBaseURL(
                                 "https://localhost/",
-                                vehicleMapHtml(gcjLat, gcjLon, interactive = true, css = leafletCss, js = leafletJs),
+                                vehicleMapHtml(
+                                    gcjLat,
+                                    gcjLon,
+                                    interactive = true,
+                                    dark = isDark,
+                                    css = leafletCss,
+                                    js = leafletJs,
+                                ),
                                 "text/html",
                                 "UTF-8",
                                 null,
                             )
                             webRef = this
                         }
+                    },
+                    update = { web ->
+                        web.evaluateJavascript("if(window.setDarkMode){window.setDarkMode($isDark);}", null)
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -213,7 +246,7 @@ fun VehicleMapDialog(
                             }
                             TextButton(onClick = onDismiss) { Text("关闭") }
                         }
-                        val displayAddr = status.address.ifBlank { resolvedAddress.orEmpty() }
+                        val displayAddr = cleanAddress(status.address.ifBlank { resolvedAddress.orEmpty() })
                         if (displayAddr.isNotBlank()) {
                             Text(
                                 displayAddr,
@@ -229,57 +262,90 @@ fun VehicleMapDialog(
                     }
                 }
 
-                // 底部导航寻车按钮（同时支持高德和百度步行导航）
+                // 底部：回到车位 + 导航寻车按钮
                 val preferred = remember { NavFavorites.getMapProvider(ctx) }
                 val primaryProvider = preferred
                 val secondaryProvider = if (preferred == NavFavorites.MAP_BAIDU) NavFavorites.MAP_AMAP else NavFavorites.MAP_BAIDU
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                    shadowElevation = 4.dp,
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Surface(
+                        onClick = {
+                            webRef?.evaluateJavascript("window.recenterCar && window.recenterCar();", null)
+                        },
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        shadowElevation = 4.dp,
                     ) {
-                        Button(
-                            onClick = {
-                                launchWalkNav(
-                                    ctx = ctx,
-                                    gcjLat = gcjLat,
-                                    gcjLon = gcjLon,
-                                    targetName = status.nickname.ifBlank { "我的车辆" },
-                                    provider = primaryProvider,
-                                )
-                            },
-                            modifier = Modifier
-                                .weight(1.3f)
-                                .height(48.dp),
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Text("${NavFavorites.shortLabelFor(primaryProvider)}步行寻车", fontWeight = FontWeight.SemiBold)
+                            Icon(
+                                Icons.Filled.LocationOn,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                "回到车位",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
                         }
-                        FilledTonalButton(
-                            onClick = {
-                                launchWalkNav(
-                                    ctx = ctx,
-                                    gcjLat = gcjLat,
-                                    gcjLon = gcjLon,
-                                    targetName = status.nickname.ifBlank { "我的车辆" },
-                                    provider = secondaryProvider,
-                                )
-                            },
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp),
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text("${NavFavorites.shortLabelFor(secondaryProvider)}寻车", fontWeight = FontWeight.Medium)
+                            Button(
+                                onClick = {
+                                    launchWalkNav(
+                                        ctx = ctx,
+                                        gcjLat = gcjLat,
+                                        gcjLon = gcjLon,
+                                        targetName = status.nickname.ifBlank { "我的车辆" },
+                                        provider = primaryProvider,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .height(48.dp),
+                            ) {
+                                Text("${NavFavorites.shortLabelFor(primaryProvider)}步行寻车", fontWeight = FontWeight.SemiBold)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    launchWalkNav(
+                                        ctx = ctx,
+                                        gcjLat = gcjLat,
+                                        gcjLon = gcjLon,
+                                        targetName = status.nickname.ifBlank { "我的车辆" },
+                                        provider = secondaryProvider,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp),
+                            ) {
+                                Text("${NavFavorites.shortLabelFor(secondaryProvider)}寻车", fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -339,6 +405,7 @@ private fun vehicleMapHtml(
     lat: Double,
     lon: Double,
     interactive: Boolean,
+    dark: Boolean,
     css: String,
     js: String,
 ): String {
@@ -347,7 +414,9 @@ private fun vehicleMapHtml(
     val latStr = String.format(Locale.US, "%.6f", lat)
     val lonStr = String.format(Locale.US, "%.6f", lon)
     val zoomControlJs = if (interactive) "L.control.zoom({ position: 'bottomright' }).addTo(map);" else ""
-    val bottomPad = if (interactive) "96px" else "8px"
+    val bottomPad = if (interactive) "104px" else "8px"
+    val bg = if (dark) "#0f172a" else "#eef2f7"
+    val bodyClass = if (dark) "dark" else ""
     return """
         <!DOCTYPE html>
         <html><head>
@@ -355,11 +424,13 @@ private fun vehicleMapHtml(
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
         <style>
           $safeCss
-          html,body { height:100%; margin:0; background:#eef2f7; }
-          #map { position:absolute; inset:0; background:#eef2f7; }
+          html,body { height:100%; margin:0; background:$bg; }
+          #map { position:absolute; inset:0; background:$bg; }
           .leaflet-bottom { bottom: $bottomPad; }
+          body.dark, body.dark #map { background:#0f172a; }
+          body.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.88) contrast(0.92); }
         </style>
-        </head><body>
+        </head><body class="$bodyClass">
         <div id="map"></div>
         <script>$safeJs</script>
         <script>
@@ -398,6 +469,12 @@ private fun vehicleMapHtml(
             halo.setLatLng(ll);
             dot.setLatLng(ll);
             map.setView(ll, map.getZoom());
+          };
+          window.recenterCar = function() {
+            map.setView(dot.getLatLng(), 16, { animate: true });
+          };
+          window.setDarkMode = function(isDark) {
+            document.body.className = isDark ? 'dark' : '';
           };
           window.addEventListener('resize', function(){ fit(); map.invalidateSize(); });
           setTimeout(function(){ fit(); map.invalidateSize(); map.setView([$latStr, $lonStr], 16); }, 250);

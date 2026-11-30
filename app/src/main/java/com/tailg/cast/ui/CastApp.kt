@@ -1,19 +1,20 @@
 package com.tailg.cast.ui
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
 import android.widget.Toast
-import com.tailg.cast.MirrorActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,29 +31,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,7 +60,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,7 +71,9 @@ import androidx.core.content.FileProvider
 import com.tailg.cast.CallStateMonitor
 import com.tailg.cast.ChargeState
 import com.tailg.cast.LoginActivity
+import com.tailg.cast.MirrorActivity
 import com.tailg.cast.PrivKitBridge
+import com.tailg.cast.R
 import com.tailg.cast.ShizukuBridge
 import com.tailg.cast.VehicleStatus
 import com.tailg.cast.theme.ThemeServer
@@ -95,16 +99,20 @@ import kotlinx.coroutines.launch
 import rikka.shizuku.Shizuku
 import java.io.File
 
-private enum class Tab(val label: String, val icon: ImageVector) {
-    Cast("投屏", Icons.Filled.PlayArrow),
-    Vehicle("爱车", Icons.Filled.LocationOn),
-    Ride("骑行", Icons.Filled.DateRange),
-    Settings("我的", Icons.Filled.Settings),
+private enum class Tab(
+    val label: String,
+    @DrawableRes val drawableRes: Int? = null,
+    val icon: ImageVector? = null,
+) {
+    Cast("投屏", drawableRes = R.drawable.ic_nav_cast),
+    Vehicle("爱车", drawableRes = R.drawable.ic_nav_scooter),
+    Ride("骑行", drawableRes = R.drawable.ic_nav_ride),
+    Settings("我的", icon = Icons.Filled.Settings),
 }
 
 /** 二级页面：从某个 Tab 里进入，顶栏出现返回箭头。 */
 private enum class SubPage(val label: String, val subtitle: String) {
-    Car("仪表控制", "本地 17818 / 蓝牙直连与日夜模式"),
+    Car("仪表控制", "实时车况、音乐通知与日夜模式"),
     Theme("仪表主题与壁纸", "选择主题 zip 并上传到车机仪表"),
     Nav("常用目的地", "投屏自动导航与无障碍自动点击"),
     Permissions("授权与权限", "特权环境 / 系统权限 / 后台保活 / 无障碍"),
@@ -120,12 +128,15 @@ fun CastApp() {
     var snap by remember { mutableStateOf(snapshot(ctx, cfg)) }
     var mapProvider by remember { mutableStateOf(NavFavorites.getMapProvider(ctx)) }
     var tabName by rememberSaveable { mutableStateOf(Tab.Cast.name) }
-    var subPageName by rememberSaveable { mutableStateOf<String?>(null) }
-    var privilegeReturnToPermissions by rememberSaveable { mutableStateOf(false) }
+    var subStackRaw by rememberSaveable { mutableStateOf("") }
     var cloudNote by rememberSaveable { mutableStateOf("") }
     var vehicle by remember { mutableStateOf<VehicleStatus?>(null) }
     var cloudBusy by remember { mutableStateOf(false) }
     var showConnection by remember { mutableStateOf(false) }
+    var showCarPair by remember { mutableStateOf(false) }
+    var rideBusy by remember { mutableStateOf(false) }
+    var rideUserRefreshing by remember { mutableStateOf(false) }
+    var rideRefreshTick by remember { mutableIntStateOf(0) }
     var cloudExpired by remember { mutableStateOf(false) }
     var themePkg by remember { mutableStateOf<ThemePackageInfo?>(null) }
     var themeMode by remember { mutableStateOf(ThemeUploadMode.THEME) }
@@ -175,11 +186,55 @@ fun CastApp() {
     }
 
     val tab = Tab.entries.firstOrNull { it.name == tabName } ?: Tab.Cast
-    val subPage = SubPage.entries.firstOrNull { it.name == subPageName }
+    val subStack = remember(subStackRaw) {
+        if (subStackRaw.isBlank()) {
+            emptyList()
+        } else {
+            subStackRaw.split(",").mapNotNull { name ->
+                SubPage.entries.firstOrNull { it.name == name }
+            }
+        }
+    }
+    val subPage = subStack.lastOrNull()
     val tabScrolls = remember { Tab.entries.associateWith { ScrollState(0) } }
 
-    BackHandler(enabled = subPage != null) {
-        subPageName = null
+    fun pushSub(page: SubPage) {
+        if (subStack.lastOrNull() != page) {
+            subStackRaw = (subStack + page).joinToString(",") { it.name }
+        }
+    }
+
+    fun popSub() {
+        subStackRaw = if (subStack.size <= 1) {
+            ""
+        } else {
+            subStack.dropLast(1).joinToString(",") { it.name }
+        }
+    }
+
+    fun clearSub() {
+        subStackRaw = ""
+    }
+
+    BackHandler(enabled = subStack.isNotEmpty()) {
+        popSub()
+    }
+
+    val hostActivity = ctx as? Activity
+    DisposableEffect(snap.casting, hostActivity) {
+        val win = hostActivity?.window
+        if (snap.casting) {
+            win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    LaunchedEffect(rideBusy) {
+        if (!rideBusy) rideUserRefreshing = false
     }
 
     LaunchedEffect(cfg.vdBackend(), shizukuReady, shizukuGranted) {
@@ -280,6 +335,10 @@ fun CastApp() {
         val denied = result.filterValues { !it }.keys
         if (denied.isNotEmpty()) {
             toast(ctx, "还有权限没给：${denied.joinToString()}")
+        }
+        // 蓝牙权限刚授权时，若服务已在运行且蓝牙未连，立即触发一次 BLE 监听
+        if (ProbeService.running && !BleLink.connected && cfg.carSsid.isNotBlank()) {
+            BleLink.start(ctx, cfg.carSsid)
         }
     }
 
@@ -388,6 +447,16 @@ fun CastApp() {
                 log = (themeState.log + "上传完成").takeLast(40),
             )
         }
+
+        override fun onInstalledPending(message: String) = post {
+            themeState = themeState.copy(
+                running = false,
+                done = true,
+                progress = 1f,
+                status = message,
+                log = (themeState.log + message).takeLast(40),
+            )
+        }
     }
 
     fun startThemeUpload() {
@@ -403,7 +472,8 @@ fun CastApp() {
         }
 
         if (ProbeService.running) {
-            toast(ctx, "已停止投屏，准备${themeMode.label}上传")
+            toast(ctx, "已停止投屏，保持车机 Wi-Fi 准备${themeMode.label}上传")
+            ProbeService.keepWifiOnStop = true
             ctx.stopService(Intent(ctx, ProbeService::class.java))
             Handler(Looper.getMainLooper()).postDelayed({ begin() }, 800)
         } else {
@@ -423,7 +493,8 @@ fun CastApp() {
         }
 
         if (ProbeService.running) {
-            toast(ctx, "已停止投屏，准备$label")
+            toast(ctx, "已停止投屏，保持车机 Wi-Fi 准备$label")
+            ProbeService.keepWifiOnStop = true
             ctx.stopService(Intent(ctx, ProbeService::class.java))
             Handler(Looper.getMainLooper()).postDelayed({ begin() }, 800)
         } else {
@@ -473,26 +544,36 @@ fun CastApp() {
         }.start()
     }
 
-    fun applyHeight(h: Int) {
-        val safeTop = (600 - h) / 2
-        val safeBottom = 600 - h - safeTop
+    fun applyQuality(height: Int, bitrate: Int, fps: Int) {
+        val clampedH = height.coerceIn(160, 600)
+        val safeTop = (600 - clampedH) / 2
+        val safeBottom = 600 - clampedH - safeTop
+        val changed = snap.cfg.contentHeight != clampedH ||
+            snap.cfg.bitrate != bitrate ||
+            snap.cfg.fps != fps ||
+            snap.cfg.width != 1024 ||
+            snap.cfg.height != 600
         Config.saveValue(ctx, "castWidth", "1024")
         Config.saveValue(ctx, "castHeight", "600")
         Config.saveValue(ctx, "safeTop", "$safeTop")
         Config.saveValue(ctx, "safeBottom", "$safeBottom")
+        Config.saveValue(ctx, "castBitrate", bitrate.toString())
+        Config.saveValue(ctx, "castFps", fps.toString())
         ProbeService.config?.let {
             it.castWidth = 1024
             it.castHeight = 600
             it.safeTop = safeTop
             it.safeBottom = safeBottom
+            it.castBitrate = bitrate
+            it.castFps = fps
         }
         cfg = Config.load(ctx)
         snap = snapshot(ctx, cfg)
-        val bars = if (safeTop == safeBottom) "上下各 $safeTop" else "上 $safeTop / 下 $safeBottom"
+        if (!changed) return
         if (snap.casting) {
             restartCast()
         } else {
-            toast(ctx, "已保存：${NavFavorites.shortLabelFor(mapProvider)} 1024×$h，$bars 黑边")
+            toast(ctx, "已应用画质：1024×$clampedH · ${bitrate / 1000}kbps · ${fps}fps")
         }
     }
 
@@ -522,38 +603,23 @@ fun CastApp() {
         }
     }
 
-    fun applyBitrate(v: Int) {
-        save("castBitrate", v.toString())
-        ProbeService.config?.castBitrate = v
-        if (snap.casting) restartCast() else toast(ctx, "码率 ${v / 1000} kbps")
-    }
-
-    fun applyFps(v: Int) {
-        save("castFps", v.toString())
-        ProbeService.config?.castFps = v
-        if (snap.casting) restartCast() else toast(ctx, "帧率 $v fps")
-    }
-
-    fun applyCarlifeMode(enabled: Boolean) {
-        save("carlifeMode", if (enabled) "1" else "0")
-        ProbeService.config?.carlifeMode = enabled
+    fun applyCastMode(mode: CastMode) {
+        val carlife = mode == CastMode.CARLIFE
+        val carUi = mode == CastMode.UCAR
+        val changed = cfg.carlifeMode != carlife || cfg.amapCarUi != carUi
+        if (!changed) return
+        save("carlifeMode", if (carlife) "1" else "0")
+        save("amapCarUi", if (carUi) "1" else "0")
+        ProbeService.config?.let {
+            it.carlifeMode = carlife
+            it.amapCarUi = carUi
+        }
         cfg = Config.load(ctx)
         snap = snapshot(ctx, cfg)
         if (snap.casting) {
             restartCast()
         } else {
-            toast(ctx, if (enabled) "已切到 CarLife 车联转发模式" else "已切回虚拟屏投屏模式")
-        }
-    }
-
-    fun applyAmapCarUi(enabled: Boolean) {
-        save("amapCarUi", if (enabled) "1" else "0")
-        ProbeService.config?.amapCarUi = enabled
-        cfg = Config.load(ctx)
-        snap = snapshot(ctx, cfg)
-        toast(ctx, if (enabled) "已开启高德精简车机版 (UCar)" else "已切回高德标准版")
-        if (snap.casting && !snap.cfg.carlifeMode) {
-            restartCast()
+            toast(ctx, "已切换为${mode.label}模式")
         }
     }
 
@@ -764,6 +830,12 @@ fun CastApp() {
         CallStateMonitor.ensureStarted(ctx)
         val needed = neededPermissions(ctx)
         if (needed.isNotEmpty()) permissionLauncher.launch(needed)
+        if (!ProbeService.running) {
+            try {
+                startProbeService(ctx)
+            } catch (_: Throwable) {
+            }
+        }
         maybeCheckCloudToken()
         while (true) {
             cfg = ProbeService.config ?: cfg
@@ -781,24 +853,26 @@ fun CastApp() {
 
     if (subPage == SubPage.Privilege) {
         PrivilegePage(
-            onBack = {
-                subPageName = if (privilegeReturnToPermissions) SubPage.Permissions.name else null
-            },
+            onBack = { popSub() },
         )
         return
     }
 
+    val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+
     Scaffold(
-        containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                scrollBehavior = scrollBehavior,
                 navigationIcon = {
                     AnimatedVisibility(
                         visible = subPage != null,
                         enter = fadeIn(tween(180)) + expandHorizontally(),
                         exit = fadeOut(tween(150)) + shrinkHorizontally(),
                     ) {
-                        IconButton(onClick = { subPageName = null }) {
+                        IconButton(onClick = { popSub() }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     }
@@ -817,7 +891,7 @@ fun CastApp() {
                                 Tab.Settings -> "账号、车机配对与偏好"
                             },
                             fontSize = 12.sp,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 },
@@ -827,43 +901,60 @@ fun CastApp() {
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = androidx.compose.material3.MaterialTheme.colorScheme.background,
+                    containerColor = MaterialTheme.colorScheme.background,
+                    scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
             )
         },
         bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { item ->
-                    NavigationBarItem(
-                        selected = item == tab,
-                        onClick = {
-                            if (item != tab) tabName = item.name
-                            subPageName = null
-                        },
-                        icon = { Icon(item.icon, contentDescription = item.label) },
-                        label = { Text(item.label, fontSize = 12.sp) },
-                    )
+            if (subPage == null) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                ) {
+                    Tab.entries.forEach { item ->
+                        NavigationBarItem(
+                            selected = item == tab,
+                            onClick = {
+                                if (item != tab) tabName = item.name
+                                clearSub()
+                            },
+                            icon = {
+                                when {
+                                    item.drawableRes != null -> Icon(
+                                        painter = painterResource(item.drawableRes),
+                                        contentDescription = item.label,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    item.icon != null -> Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.label,
+                                    )
+                                }
+                            },
+                            label = { Text(item.label, fontSize = 12.sp) },
+                        )
+                    }
                 }
             }
         },
     ) { inner ->
         AnimatedContent(
-            targetState = tab to subPage,
+            targetState = tab to subStack,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(inner),
             transitionSpec = {
-                val fromSub = initialState.second != null
-                val toSub = targetState.second != null
+                val initialDepth = initialState.second.size
+                val targetDepth = targetState.second.size
                 val easing = FastOutSlowInEasing
                 when {
-                    !fromSub && toSub -> {
+                    targetDepth > initialDepth -> {
                         (slideInHorizontally(tween(260, easing = easing)) { it / 3 } +
                             fadeIn(tween(220))) togetherWith
                             (slideOutHorizontally(tween(260, easing = easing)) { -it / 5 } +
                                 fadeOut(tween(180)))
                     }
-                    fromSub && !toSub -> {
+                    targetDepth < initialDepth -> {
                         (slideInHorizontally(tween(240, easing = easing)) { -it / 5 } +
                             fadeIn(tween(200))) togetherWith
                             (slideOutHorizontally(tween(240, easing = easing)) { it / 3 } +
@@ -875,249 +966,276 @@ fun CastApp() {
                 }
             },
             label = "pageTransition",
-        ) { (activeTab, activeSub) ->
+        ) { (activeTab, activeStack) ->
+            val activeSub = activeStack.lastOrNull()
             val scrollState = if (activeSub == null) {
                 tabScrolls.getValue(activeTab)
             } else {
                 rememberScrollState()
             }
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                when (activeSub) {
-                SubPage.Car -> CarPage(
-                    snap = snap,
-                    onCommand = ::doCommand,
-                    onDayNight = { night -> CarCmd.dayOrNight(night) },
-                    onStopNavi = { CarCmd.stopNavi() },
-                    onScreenChoose = { v -> CarCmd.screenChoose(v) },
-                    onSave = ::save,
-                    onOpenPermissions = { subPageName = SubPage.Permissions.name },
-                )
-
-                SubPage.Theme -> ThemePage(
-                    pkg = themePkg,
-                    mode = themeMode,
-                    state = themeState,
-                    busy = themeBusy,
-                    onModeChange = { themeMode = it },
-                    onPick = {
-                        themePicker.launch(arrayOf("application/zip", "application/octet-stream"))
-                    },
-                    onBuildWallpaper = {
-                        wallpaperMediaPicker.launch(arrayOf("image/*", "video/mp4"))
-                    },
-                    onUpload = ::startThemeUpload,
-                    onCancel = ::stopThemeUpload,
-                    onRestartService = {
-                        startProbeService(ctx)
-                        themeState = themeState.copy(done = false, status = "已重新启动监听")
-                    },
-                    onCheckAndClean = {
-                        startThemeToolAction(ThemeServerAction.CLEANUP, themeMode, "空间诊断与残留清理")
-                    },
-                    onBuildTinyWallpaper = ::buildTinyPlaceholderWallpaper,
-                    onOverwriteThemeStaging = {
-                        startThemeToolAction(
-                            ThemeServerAction.OVERWRITE_THEME_STAGING,
-                            ThemeUploadMode.THEME,
-                            "覆盖清理 THEME 暂存区",
+            val pageContent: @Composable () -> Unit = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                        .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    when (activeSub) {
+                        SubPage.Car -> CarPage(
+                            snap = snap,
+                            onCommand = ::doCommand,
+                            onDayNight = { night -> CarCmd.dayOrNight(night) },
+                            onStopNavi = { CarCmd.stopNavi() },
+                            onScreenChoose = { v -> CarCmd.screenChoose(v) },
+                            onSave = ::save,
+                            onOpenPermissions = { pushSub(SubPage.Permissions) },
                         )
-                    },
-                    onOverwriteWallpaperStaging = {
-                        startThemeToolAction(
-                            ThemeServerAction.OVERWRITE_WALLPAPER_STAGING,
-                            ThemeUploadMode.WALLPAPER,
-                            "覆盖清理 WALLPAPER 暂存区",
+
+                        SubPage.Theme -> ThemePage(
+                            pkg = themePkg,
+                            mode = themeMode,
+                            state = themeState,
+                            busy = themeBusy,
+                            onModeChange = { themeMode = it },
+                            onPick = {
+                                themePicker.launch(arrayOf("application/zip", "application/octet-stream"))
+                            },
+                            onBuildWallpaper = {
+                                wallpaperMediaPicker.launch(arrayOf("image/*", "video/mp4"))
+                            },
+                            onUpload = ::startThemeUpload,
+                            onCancel = ::stopThemeUpload,
+                            onRestartService = {
+                                startProbeService(ctx)
+                                themeState = themeState.copy(done = false, status = "已重新启动监听")
+                            },
+                            onCheckAndClean = {
+                                startThemeToolAction(ThemeServerAction.CLEANUP, themeMode, "空间诊断与残留清理")
+                            },
+                            onBuildTinyWallpaper = ::buildTinyPlaceholderWallpaper,
+                            onOverwriteThemeStaging = {
+                                startThemeToolAction(
+                                    ThemeServerAction.OVERWRITE_THEME_STAGING,
+                                    ThemeUploadMode.THEME,
+                                    "覆盖清理 THEME 暂存区",
+                                )
+                            },
+                            onOverwriteWallpaperStaging = {
+                                startThemeToolAction(
+                                    ThemeServerAction.OVERWRITE_WALLPAPER_STAGING,
+                                    ThemeUploadMode.WALLPAPER,
+                                    "覆盖清理 WALLPAPER 暂存区",
+                                )
+                            },
+                            onCleanNaviCache = {
+                                startThemeToolAction(ThemeServerAction.CLEAN_NAVI_CACHE, themeMode, "清理车机导航缓存")
+                            },
                         )
-                    },
-                    onCleanNaviCache = {
-                        startThemeToolAction(ThemeServerAction.CLEAN_NAVI_CACHE, themeMode, "清理车机导航缓存")
-                    },
-                )
 
-                SubPage.Nav -> NavPage(
-                    mapProvider = mapProvider,
-                    onSwitchMap = ::applyMapProvider,
-                )
+                        SubPage.Nav -> NavPage(
+                            mapProvider = mapProvider,
+                            onSwitchMap = ::applyMapProvider,
+                        )
 
-                SubPage.Permissions -> PermissionsCenterPage(
-                    snap = snap,
-                    onOpenPrivilege = {
-                        privilegeReturnToPermissions = true
-                        subPageName = SubPage.Privilege.name
-                    },
-                    onRequestPermissions = ::requestPermissions,
-                    onBatteryWhitelist = ::batteryWhitelist,
-                    onBatterySettings = ::batterySettings,
-                )
+                        SubPage.Permissions -> PermissionsCenterPage(
+                            snap = snap,
+                            onOpenPrivilege = { pushSub(SubPage.Privilege) },
+                            onRequestPermissions = ::requestPermissions,
+                            onBatteryWhitelist = ::batteryWhitelist,
+                            onBatterySettings = ::batterySettings,
+                        )
 
-                SubPage.Privilege -> Unit
+                        SubPage.Privilege -> Unit
 
-                null -> when (activeTab) {
-                Tab.Cast -> CastPage(
-                    snap = snap,
-                    mapProvider = mapProvider,
-                    onSwitchMap = ::applyMapProvider,
-                    onStartService = { startProbeService(ctx) },
-                    onStopService = { ctx.stopService(Intent(ctx, ProbeService::class.java)) },
-                    onStartCast = {
-                        if (snap.cfg.carlifeMode) {
-                            toast(ctx, "CarLife 车联转发模式")
-                            Thread { ProbeService.startCast(-1, null) }.start()
-                        } else {
-                        val backend = snap.cfg.backend
-                        if (PrivKitBridge.isConnected()) {
-                            toast(ctx, "priv-kit 虚拟屏投屏")
-                            Thread { ProbeService.startCast(-1, null) }.start()
-                        } else if (backend == "shizuku" && !shizukuGranted) {
-                            if (shizukuReady) {
-                                toast(ctx, "先授权 Shizuku")
-                                ShizukuBridge.requestPermission()
-                            } else {
-                                toast(ctx, "请先在特权运行环境中授权（支持无线调试 / Shizuku / Root）")
-                                privilegeReturnToPermissions = false
-                                subPageName = SubPage.Privilege.name
-                            }
-                        } else {
-                            toast(ctx, if (backend == "shizuku") "Shizuku 虚拟屏投屏" else "root 虚拟屏投屏")
-                            Thread { ProbeService.startCast(-1, null) }.start()
-                        }
-                        }
-                    },
-                    onStartServiceAndCast = {
-                        val backend = snap.cfg.backend
-                        if (!snap.cfg.carlifeMode && !PrivKitBridge.isConnected() && backend == "shizuku" && !shizukuGranted) {
-                            if (shizukuReady) {
-                                toast(ctx, "先授权 Shizuku")
-                                ShizukuBridge.requestPermission()
-                            } else {
-                                toast(ctx, "请先在特权运行环境中授权（支持无线调试 / Shizuku / Root）")
-                                privilegeReturnToPermissions = false
-                                subPageName = SubPage.Privilege.name
-                            }
-                        } else {
-                            startProbeService(ctx)
-                            toast(ctx, "正在启动监听并投屏…")
-                            scope.launch {
-                                repeat(20) {
-                                    if (ProbeService.running) {
+                        null -> when (activeTab) {
+                            Tab.Cast -> CastPage(
+                                snap = snap,
+                                mapProvider = mapProvider,
+                                onSwitchMap = ::applyMapProvider,
+                                onStartService = { startProbeService(ctx) },
+                                onStopService = { ctx.stopService(Intent(ctx, ProbeService::class.java)) },
+                                onStartCast = {
+                                    if (snap.cfg.carlifeMode) {
+                                        toast(ctx, "CarLife 车联转发模式")
                                         Thread { ProbeService.startCast(-1, null) }.start()
-                                        return@launch
+                                    } else {
+                                        val backend = snap.cfg.backend
+                                        if (PrivKitBridge.isConnected()) {
+                                            toast(ctx, "priv-kit 虚拟屏投屏")
+                                            Thread { ProbeService.startCast(-1, null) }.start()
+                                        } else if (backend == "shizuku" && !shizukuGranted) {
+                                            if (shizukuReady) {
+                                                toast(ctx, "先授权 Shizuku")
+                                                ShizukuBridge.requestPermission()
+                                            } else {
+                                                toast(ctx, "请先在特权运行环境中授权（支持无线调试 / Shizuku / Root）")
+                                                pushSub(SubPage.Privilege)
+                                            }
+                                        } else {
+                                            toast(ctx, if (backend == "shizuku") "Shizuku 虚拟屏投屏" else "root 虚拟屏投屏")
+                                            Thread { ProbeService.startCast(-1, null) }.start()
+                                        }
                                     }
-                                    delay(150)
-                                }
-                                toast(ctx, "监听启动超时，请重试")
-                            }
+                                },
+                                onStartServiceAndCast = {
+                                    val backend = snap.cfg.backend
+                                    if (!snap.cfg.carlifeMode && !PrivKitBridge.isConnected() && backend == "shizuku" && !shizukuGranted) {
+                                        if (shizukuReady) {
+                                            toast(ctx, "先授权 Shizuku")
+                                            ShizukuBridge.requestPermission()
+                                        } else {
+                                            toast(ctx, "请先在特权运行环境中授权（支持无线调试 / Shizuku / Root）")
+                                            pushSub(SubPage.Privilege)
+                                        }
+                                    } else {
+                                        startProbeService(ctx)
+                                        toast(ctx, "正在启动监听并投屏…")
+                                        scope.launch {
+                                            repeat(20) {
+                                                if (ProbeService.running) {
+                                                    Thread { ProbeService.startCast(-1, null) }.start()
+                                                    return@launch
+                                                }
+                                                delay(150)
+                                            }
+                                            toast(ctx, "监听启动超时，请重试")
+                                        }
+                                    }
+                                },
+                                onStopCast = { Thread { ProbeService.cast?.stop() }.start() },
+                                onCastMode = ::applyCastMode,
+                                onApplyQuality = ::applyQuality,
+                                onPreview = {
+                                    ctx.startActivity(
+                                        Intent(ctx, MirrorActivity::class.java)
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                },
+                                onOpenNav = { pushSub(SubPage.Nav) },
+                                onOpenCarPair = { showCarPair = true },
+                                onOpenPermissions = { pushSub(SubPage.Permissions) },
+                            )
+
+                            Tab.Vehicle -> VehiclePage(
+                                snap = snap,
+                                status = vehicle,
+                                cloudNote = cloudNote,
+                                cloudBusy = cloudBusy,
+                                cloudExpired = cloudExpired,
+                                onRefresh = ::refreshCloud,
+                                onTire = ::tireCloud,
+                                onRemote = ::remote,
+                                onOpenSettings = {
+                                    clearSub()
+                                    tabName = Tab.Settings.name
+                                },
+                                onOpenCar = { pushSub(SubPage.Car) },
+                                onOpenTheme = { pushSub(SubPage.Theme) },
+                                onLogin = {
+                                    loginLauncher.launch(Intent(ctx, LoginActivity::class.java))
+                                },
+                            )
+
+                            Tab.Ride -> RidePage(
+                                snap = snap,
+                                refreshTick = rideRefreshTick,
+                                onBusyChanged = { rideBusy = it },
+                                onOpenSettings = {
+                                    clearSub()
+                                    tabName = Tab.Settings.name
+                                },
+                                onOpenVehicle = {
+                                    clearSub()
+                                    tabName = Tab.Vehicle.name
+                                },
+                            )
+
+                            Tab.Settings -> SettingsPage(
+                                snap = snap,
+                                onSave = ::save,
+                                onCloudToken = { token ->
+                                    val now = System.currentTimeMillis()
+                                    save("cloudToken", token)
+                                    save("cloudTokenAt", now.toString())
+                                    save("cloudTokenCheckedAt", now.toString())
+                                    cloudExpired = false
+                                    toast(ctx, "token 已保存")
+                                },
+                                onLogin = {
+                                    loginLauncher.launch(Intent(ctx, LoginActivity::class.java))
+                                },
+                                onClearCloudToken = {
+                                    save("cloudToken", "")
+                                    save("cloudTokenAt", "0")
+                                    save("cloudTokenCheckedAt", "0")
+                                    cloudExpired = false
+                                    cloudNote = ""
+                                    vehicle = null
+                                    toast(ctx, "已退出登录")
+                                },
+                                onOpenCarPair = { showCarPair = true },
+                                onOpenNav = { pushSub(SubPage.Nav) },
+                                onOpenTheme = { pushSub(SubPage.Theme) },
+                                onOpenCar = { pushSub(SubPage.Car) },
+                                onOpenPermissions = { pushSub(SubPage.Permissions) },
+                                onShareLog = ::shareLog,
+                            )
                         }
-                    },
-                    onStopCast = { Thread { ProbeService.cast?.stop() }.start() },
-                    onCarlifeMode = ::applyCarlifeMode,
-                    onAmapCarUi = ::applyAmapCarUi,
-                    onHeight = ::applyHeight,
-                    onBitrate = ::applyBitrate,
-                    onFps = ::applyFps,
-                    onPreview = {
-                        ctx.startActivity(
-                            Intent(ctx, MirrorActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    },
-                    onOpenNav = { subPageName = SubPage.Nav.name },
-                    onOpenSettings = {
-                        subPageName = null
-                        tabName = Tab.Settings.name
-                    },
-                    onOpenPermissions = { subPageName = SubPage.Permissions.name },
-                )
-
-                Tab.Vehicle -> VehiclePage(
-                    snap = snap,
-                    status = vehicle,
-                    cloudNote = cloudNote,
-                    cloudBusy = cloudBusy,
-                    cloudExpired = cloudExpired,
-                    onRefresh = ::refreshCloud,
-                    onTire = ::tireCloud,
-                    onRemote = ::remote,
-                    onOpenSettings = {
-                        subPageName = null
-                        tabName = Tab.Settings.name
-                    },
-                    onOpenCar = { subPageName = SubPage.Car.name },
-                    onOpenTheme = { subPageName = SubPage.Theme.name },
-                    onLogin = {
-                        loginLauncher.launch(Intent(ctx, LoginActivity::class.java))
-                    },
-                )
-
-                Tab.Ride -> RidePage(
-                    snap = snap,
-                    onOpenSettings = {
-                        subPageName = null
-                        tabName = Tab.Settings.name
-                    },
-                    onOpenVehicle = {
-                        subPageName = null
-                        tabName = Tab.Vehicle.name
-                    },
-                )
-
-                Tab.Settings -> SettingsPage(
-                    snap = snap,
-                    onSave = ::save,
-                    onConnectCar = ::connectCar,
-                    onForgetWifi = ::forgetWifi,
-                    onCloudToken = { token ->
-                        val now = System.currentTimeMillis()
-                        save("cloudToken", token)
-                        save("cloudTokenAt", now.toString())
-                        save("cloudTokenCheckedAt", now.toString())
-                        cloudExpired = false
-                        toast(ctx, "token 已保存")
-                    },
-                    onLogin = {
-                        loginLauncher.launch(Intent(ctx, LoginActivity::class.java))
-                    },
-                    onClearCloudToken = {
-                        save("cloudToken", "")
-                        save("cloudTokenAt", "0")
-                        save("cloudTokenCheckedAt", "0")
-                        cloudExpired = false
-                        cloudNote = ""
-                        vehicle = null
-                        toast(ctx, "token 已清除")
-                    },
-                    onOpenNav = { subPageName = SubPage.Nav.name },
-                    onOpenTheme = { subPageName = SubPage.Theme.name },
-                    onOpenCar = { subPageName = SubPage.Car.name },
-                    onOpenPermissions = { subPageName = SubPage.Permissions.name },
-                    onShareLog = ::shareLog,
-                )
+                    }
                 }
             }
-        }
+
+            if (activeSub == null && activeTab == Tab.Vehicle && snap.cfg.cloudTokenSet) {
+                PullToRefreshBox(
+                    isRefreshing = cloudBusy && vehicle != null,
+                    onRefresh = ::refreshCloud,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    pageContent()
+                }
+            } else if (activeSub == null && activeTab == Tab.Ride && snap.cfg.cloudTokenSet) {
+                PullToRefreshBox(
+                    isRefreshing = rideUserRefreshing && rideBusy,
+                    onRefresh = {
+                        rideUserRefreshing = true
+                        rideRefreshTick += 1
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    pageContent()
+                }
+            } else {
+                pageContent()
+            }
         }
     }
 
     if (showConnection) {
         ConnectionDialog(
             snap = snap,
+            showGoCast = !(tab == Tab.Cast && subPage == null),
             onClose = { showConnection = false },
             onGoCast = {
-                subPageName = null
+                clearSub()
                 tabName = Tab.Cast.name
                 showConnection = false
             },
             onOpenCar = {
                 showConnection = false
                 tabName = Tab.Vehicle.name
-                subPageName = SubPage.Car.name
+                subStackRaw = SubPage.Car.name
             },
+        )
+    }
+
+    if (showCarPair) {
+        CarPairDialog(
+            initialSsid = cfg.carSsid,
+            initialPass = cfg.carPass,
+            onConnectCar = ::connectCar,
+            onForgetWifi = ::forgetWifi,
+            onDismiss = { showCarPair = false },
         )
     }
 }

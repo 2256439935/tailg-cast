@@ -20,8 +20,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -64,13 +67,13 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.tailg.cast.GeoSearchHit
 import com.tailg.cast.GeocodeHelper
+import com.tailg.cast.ui.theme.TailgTheme
 import com.tailg.probe.LogSink
 import java.util.Locale
 
 /**
  * 全屏地图选点。地图用高德公开瓦片（GCJ-02），点地图返回经纬度。
- * 顶部搜索框按地名/地址搜索；备注字段用于给收藏点起名或补充地址。
- * 瓦片只是地图背景，不调用高德 SDK，也不需要 key。
+ * 搜索框浮动在地图顶部；备注字段位于地图下方，避免双输入框堆叠。
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -98,6 +101,7 @@ fun MapPickerDialog(
     var webRef by remember { mutableStateOf<WebView?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
     val ctx = LocalContext.current
+    val isDark = TailgTheme.colors.isDark
     val leafletCss = remember { readAsset(ctx, "leaflet/leaflet.css") }
     val leafletJs = remember { readAsset(ctx, "leaflet/leaflet.js") }
 
@@ -145,7 +149,10 @@ fun MapPickerDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
@@ -154,6 +161,8 @@ fun MapPickerDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -166,28 +175,12 @@ fun MapPickerDialog(
                     )
                     TextButton(onClick = onDismiss) { Text("取消") }
                 }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (requirePick) "备注" else "备注 / 地址", fontSize = 12.sp) },
-                    placeholder = {
-                        Text(
-                            if (requirePick) "如：家 / 公司（留空则用地点名）" else "可选",
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                        )
-                    },
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium,
-                    shape = RoundedCornerShape(12.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
-                )
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp)),
                 ) {
                     AndroidView(
                         factory = { ctx ->
@@ -246,13 +239,23 @@ fun MapPickerDialog(
                                 )
                                 loadDataWithBaseURL(
                                     "https://localhost/",
-                                    mapHtml(initialLat, initialLon, leafletCss, leafletJs),
+                                    mapHtml(
+                                        lat = initialLat,
+                                        lon = initialLon,
+                                        showInitialMarker = !requirePick,
+                                        dark = isDark,
+                                        css = leafletCss,
+                                        js = leafletJs,
+                                    ),
                                     "text/html",
                                     "UTF-8",
                                     null,
                                 )
                                 webRef = this
                             }
+                        },
+                        update = { web ->
+                            web.evaluateJavascript("if(window.setDarkMode){window.setDarkMode($isDark);}", null)
                         },
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -373,10 +376,11 @@ fun MapPickerDialog(
                         }
                     }
                 }
+
                 if (pickedPlaceName.isNotBlank()) {
                     Text(
                         pickedPlaceName,
-                        fontSize = 13.sp,
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -400,13 +404,33 @@ fun MapPickerDialog(
                     )
                 } else {
                     Text(
-                        "点击地图或搜索地点后保存",
+                        "在地图上点击位置，或搜索地名后选择结果",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text(if (requirePick) "备注名称" else "备注 / 地址", fontSize = 12.sp) },
+                    placeholder = {
+                        Text(
+                            if (requirePick) "如：家 / 公司（留空则用地点名）" else "可选",
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                        )
+                    },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    shape = RoundedCornerShape(12.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { keyboard?.hide() }),
+                )
+
                 Text(
-                    "在地图上点选，或搜索地名/地址后选结果定位。地图瓦片 © 高德地图，搜索由百度/OpenStreetMap 提供；坐标按 GCJ-02 保存。",
+                    "地图瓦片 © 高德地图，搜索由百度/OpenStreetMap 提供；坐标按 GCJ-02 保存。",
                     fontSize = 10.sp,
                     lineHeight = 14.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -419,7 +443,7 @@ fun MapPickerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
-                ) { Text(confirmLabel) }
+                ) { Text(confirmLabel, fontWeight = FontWeight.SemiBold) }
             }
         }
     }
@@ -480,11 +504,20 @@ internal fun readAsset(ctx: Context, name: String): String = try {
     ""
 }
 
-private fun mapHtml(lat: Double, lon: Double, css: String, js: String): String {
+private fun mapHtml(
+    lat: Double,
+    lon: Double,
+    showInitialMarker: Boolean,
+    dark: Boolean,
+    css: String,
+    js: String,
+): String {
     val la = String.format(Locale.US, "%.6f", lat)
     val lo = String.format(Locale.US, "%.6f", lon)
     val safeCss = css.replace("</style", "<\\/style")
     val safeJs = js.replace("</script", "<\\/script")
+    val bg = if (dark) "#0f172a" else "#eef2f7"
+    val bodyClass = if (dark) "dark" else ""
     return """
         <!DOCTYPE html>
         <html><head>
@@ -492,10 +525,12 @@ private fun mapHtml(lat: Double, lon: Double, css: String, js: String): String {
         <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
         <style>
           $safeCss
-          html,body { height:100%; margin:0; background:#eef2f7; }
+          html,body { height:100%; margin:0; background:$bg; }
           #map { position:absolute; top:0; left:0; right:0; bottom:0;
-                 width:100%; height:100%; background:#eef2f7; }
+                 width:100%; height:100%; background:$bg; }
           .leaflet-container { font-family: sans-serif; }
+          body.dark, body.dark #map { background:#0f172a; }
+          body.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.88) contrast(0.92); }
           #hint { position:fixed; left:50%; bottom:12px; transform:translateX(-50%); z-index:9998;
                   background:rgba(17,24,39,.85); color:#fff; font:12px sans-serif;
                   padding:6px 10px; border-radius:999px; }
@@ -503,7 +538,7 @@ private fun mapHtml(lat: Double, lon: Double, css: String, js: String): String {
                  background:#fee2e2; color:#991b1b; font:12px sans-serif;
                  padding:8px; border-radius:8px; display:none; white-space:pre-wrap; }
         </style>
-        </head><body>
+        </head><body class="$bodyClass">
         <div id="map"></div>
         <div id="hint">地图加载中…</div>
         <div id="err"></div>
@@ -536,32 +571,36 @@ private fun mapHtml(lat: Double, lon: Double, css: String, js: String): String {
             L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}', {
               subdomains: ['1','2','3','4'], maxZoom: 18, minZoom: 3
             }).addTo(map);
-            var marker = L.circleMarker([$la,$lo], {
-              radius: 9, color: '#1d4ed8', weight: 3,
-              fillColor: '#3b82f6', fillOpacity: 0.9
-            }).addTo(map);
+            var marker = null;
+            function ensureMarker(lat, lon) {
+              if (!marker) {
+                marker = L.circleMarker([lat, lon], {
+                  radius: 9, color: '#ffffff', weight: 3,
+                  fillColor: '#1d4ed8', fillOpacity: 0.95
+                }).addTo(map);
+              } else {
+                marker.setLatLng([lat, lon]);
+              }
+            }
+            if ($showInitialMarker) {
+              ensureMarker($la, $lo);
+            }
             function report(lat, lon) {
-              marker.setLatLng([lat, lon]);
+              ensureMarker(lat, lon);
               if (window.Android && Android.onPick) Android.onPick(lat, lon);
             }
             window.pickAt = function(lat, lon, zoom) {
-              marker.setLatLng([lat, lon]);
+              ensureMarker(lat, lon);
               map.setView([lat, lon], zoom || 17);
+            };
+            window.setDarkMode = function(isDark) {
+              document.body.className = isDark ? 'dark' : '';
             };
             map.on('click', function(e) { report(e.latlng.lat, e.latlng.lng); });
             window.addEventListener('resize', function(){ fit(); map.invalidateSize(); });
             map.whenReady(function(){ document.getElementById('hint').style.display = 'none'; });
-            console.log('viewport ' + window.innerWidth + 'x' + window.innerHeight
-                        + ' body ' + document.body.clientHeight
-                        + ' html ' + document.documentElement.clientHeight
-                        + ' map ' + document.getElementById('map').clientHeight
-                        + ' css ' + getComputedStyle(document.getElementById('map')).height);
             setTimeout(function(){ fit(); map.invalidateSize(); }, 300);
-            setTimeout(function(){
-              fit();
-              map.invalidateSize();
-              console.log('map size ' + map.getSize().x + 'x' + map.getSize().y);
-            }, 1200);
+            setTimeout(function(){ fit(); map.invalidateSize(); }, 1200);
           } catch (e) {
             var el = document.getElementById('err');
             el.style.display = 'block';

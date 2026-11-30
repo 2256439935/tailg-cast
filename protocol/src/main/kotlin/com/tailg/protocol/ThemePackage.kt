@@ -19,7 +19,43 @@ data class ThemePackageInfo(
     val packageFile: File,
     val packageName: String,
     val packageSize: Long,
-)
+    val themeId: String = "",
+    val themeVer: String = "",
+    val configMd5: String = "",
+    val packageMd5: String = "",
+    val installSize: Long = 0,
+    val buildDate: String = "",
+) {
+    /** 云端 themeversion 形如 0203SXQY694933F8_260310_0.0.9（ThemeID_BuildDate_Ver）。 */
+    fun cloudThemeVersion(): String {
+        val id = themeId.ifBlank { "theme" }
+        val date = buildDate.ifBlank { "000000" }
+        val ver = themeVer.ifBlank { customVersion.ifBlank { "0.0.1" } }
+        return "${id}_${date}_${ver}"
+    }
+    /**
+     * 车机按文件名区分 theme/wallpaper 和 config/package。
+     * 官方云端下发的文件名形如：
+     *   0203SXQY694933F8_0.0.9_theme_3aeca8a691_config.ini
+     *   0203SXQY694933F8_0.0.9_theme_2766eb1e0c_package.zip
+     * 直接用外层 zip 里的 config.ini / package.zip 会被车机当成普通文件，
+     * act=3 一直回 result=2，永远等不到“全部收齐”。
+     */
+    fun transferNames(): Pair<String, String> {
+        val base = buildString {
+            if (themeId.isNotBlank()) {
+                append(themeId)
+                if (themeVer.isNotBlank()) append('_').append(themeVer)
+                append("_theme")
+            } else {
+                append("theme")
+            }
+        }
+        val cfg = "${base}_${configMd5.take(10).ifBlank { "config" }}_config.ini"
+        val pkg = "${base}_${packageMd5.take(10).ifBlank { "package" }}_package.zip"
+        return cfg to pkg
+    }
+}
 
 /**
  * 解析「仪表助手」那种外层主题 zip：
@@ -81,6 +117,12 @@ object ThemePackage {
                 packageFile = packageFile,
                 packageName = packageFile.name,
                 packageSize = packageFile.length(),
+                themeId = ini["themeid"].orEmpty(),
+                themeVer = ini["themever"].orEmpty(),
+                configMd5 = md5(configFile),
+                packageMd5 = actualMd5,
+                installSize = ini["filesize"].orEmpty().toLongOrNull() ?: 0L,
+                buildDate = ini["builddate"].orEmpty(),
             )
         }
     }

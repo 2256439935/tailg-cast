@@ -14,10 +14,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -37,10 +40,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tailg.cast.R
 import com.tailg.cast.RideDay
 import com.tailg.cast.RideStats
 import com.tailg.cast.RideSummary
@@ -73,6 +78,8 @@ private val HeroSky = Color(0xFF0EA5E9)
 @Composable
 fun RidePage(
     snap: AppSnapshot,
+    refreshTick: Int = 0,
+    onBusyChanged: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenVehicle: () -> Unit,
 ) {
@@ -92,9 +99,14 @@ fun RidePage(
     var identityBusy by remember { mutableStateOf(false) }
     var identityNote by remember { mutableStateOf("") }
     var detailTrip by remember { mutableStateOf<RideTrip?>(null) }
+    var detailDate by remember { mutableStateOf("") }
     var detailPoints by remember { mutableStateOf<List<TrackPoint>>(emptyList()) }
     var detailBusy by remember { mutableStateOf(false) }
     var detailNote by remember { mutableStateOf("") }
+
+    LaunchedEffect(summaryBusy, travelBusy) {
+        onBusyChanged(summaryBusy || travelBusy)
+    }
 
     fun loadSummary() {
         if (summaryBusy) return
@@ -134,8 +146,9 @@ fun RidePage(
         }
     }
 
-    fun openTrip(trip: RideTrip) {
+    fun openTrip(date: String, trip: RideTrip) {
         detailTrip = trip
+        detailDate = monthDay(date)
         detailPoints = emptyList()
         detailNote = ""
         detailBusy = true
@@ -175,7 +188,7 @@ fun RidePage(
                 } else {
                     identityReady = false
                     identityNote = if (ok) {
-                        "云端没有返回车架号/账号 uid，先到「车辆」页刷新一次状态。"
+                        "云端没有返回车架号/账号 uid，先到「爱车」页刷新一次状态。"
                     } else {
                         cloudError("车辆信息", false, text)
                     }
@@ -190,10 +203,20 @@ fun RidePage(
     LaunchedEffect(identityReady, month) {
         if (identityReady) loadMonth()
     }
+    LaunchedEffect(refreshTick) {
+        if (refreshTick > 0 && identityReady) {
+            loadSummary()
+            loadMonth()
+        }
+    }
 
     if (!snap.cfg.cloudTokenSet) {
-        SectionCard("骑行统计", "登录后展示云端记录的骑行数据。") {
-            EmptyHint("还没有登录台铃账号。登录后能看今日/本周/本月统计，以及每个月的轨迹。")
+        SectionCard(
+            title = "骑行统计",
+            subtitle = "登录后展示云端记录的骑行数据。",
+            iconPainter = painterResource(R.drawable.ic_nav_ride),
+        ) {
+            EmptyHint("还没有登录台铃账号。登录后能看今日 / 本周 / 本月统计，以及每个月的轨迹。")
             Button(
                 onClick = onOpenSettings,
                 modifier = Modifier
@@ -232,7 +255,7 @@ fun RidePage(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp),
-                ) { Text("去车辆页刷新") }
+                ) { Text("去爱车页刷新") }
             }
         }
     }
@@ -279,28 +302,34 @@ fun RidePage(
                 modifier = Modifier.width(44.dp),
             ) { Text("‹", fontSize = 24.sp) }
             Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable {
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Surface(
+                    onClick = {
                         pickerYear = month.take(4).toIntOrNull() ?: 2026
                         showMonthPicker = true
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            monthLabel(month),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Icon(
+                            Icons.Filled.ArrowDropDown,
+                            contentDescription = "选择月份",
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    .padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        monthLabel(month),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        " ▾",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 Text(
                     when {
@@ -343,7 +372,7 @@ fun RidePage(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 days.forEach { day ->
-                    DayBlock(day = day, onTrip = ::openTrip)
+                    DayBlock(day = day, onTrip = { trip -> openTrip(day.date, trip) })
                 }
             }
         }
@@ -413,11 +442,13 @@ fun RidePage(
     detailTrip?.let { trip ->
         TrackMapDialog(
             trip = trip,
+            dateLabel = detailDate,
             points = detailPoints,
             busy = detailBusy,
             error = detailNote,
             onDismiss = {
                 detailTrip = null
+                detailDate = ""
                 detailPoints = emptyList()
                 detailNote = ""
             },
@@ -541,7 +572,21 @@ private fun RideHero(
                     )
                 }
 
-                if (summary.carbonSaving > 0) {
+                if (model == "days" && summary.rideCount == 0) {
+                    Surface(
+                        onClick = { onModel("weeks") },
+                        shape = RoundedCornerShape(50),
+                        color = Color.White.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            "今日暂无骑行 · 查看本周 ›",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color.White,
+                        )
+                    }
+                } else if (summary.carbonSaving > 0) {
                     Text(
                         "减排 ${String.format(Locale.US, "%.1f", summary.carbonSaving)} kg" +
                             " · 相当于 ${String.format(Locale.US, "%.1f", summary.carbonTrees)} 棵树",
@@ -559,14 +604,14 @@ private fun RideHero(
                 )
                 TextButton(
                     onClick = onRetry,
-                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                    colors = ButtonDefaults.textButtonColors(
                         contentColor = Color.White,
                     ),
                 ) { Text("重试", fontSize = 12.sp) }
             } else if (note.isNotBlank() && !busy) {
                 TextButton(
                     onClick = onRetry,
-                    colors = androidx.compose.material3.ButtonDefaults.textButtonColors(
+                    colors = ButtonDefaults.textButtonColors(
                         contentColor = Color.White,
                     ),
                 ) { Text("重试", fontSize = 12.sp) }
@@ -591,12 +636,14 @@ private fun HeroMetric(
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
             )
-            Text(
-                unit,
-                modifier = Modifier.padding(start = 3.dp, bottom = 2.dp),
-                fontSize = 10.sp,
-                color = Color.White.copy(alpha = 0.72f),
-            )
+            if (unit.isNotBlank() && value != "—") {
+                Text(
+                    unit,
+                    modifier = Modifier.padding(start = 3.dp, bottom = 2.dp),
+                    fontSize = 10.sp,
+                    color = Color.White.copy(alpha = 0.72f),
+                )
+            }
         }
     }
 }
@@ -689,12 +736,10 @@ private fun DayBlock(day: RideDay, onTrip: (RideTrip) -> Unit) {
 @Composable
 private fun TripRow(trip: RideTrip, onClick: () -> Unit) {
     Surface(
+        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -733,11 +778,13 @@ private fun TripRow(trip: RideTrip, onClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                "›",
-                modifier = Modifier.padding(start = 8.dp),
-                fontSize = 20.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier
+                    .padding(start = 6.dp)
+                    .size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }

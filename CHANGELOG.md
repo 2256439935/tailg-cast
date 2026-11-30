@@ -2,7 +2,30 @@
 
 本文件记录 **王者骑行助手 (`tailg-cast`)** 各版本的变更内容。每次通过 `v*` 标签触发 GitHub Actions 发版时，CI 会自动从本文件中提取对应版本的更新说明作为 Release Notes。
 
-## [Unreleased]
+## [v0.5.0] - 2026-11-30
+
+### 新增
+- **启动自动开启无障碍**：App 启动时检测导航无障碍服务，未开启则在后台依次尝试「直接写入（已授予 `WRITE_SECURE_SETTINGS`）→ priv-kit → Shizuku → Root」，保留系统里已有的其它无障碍服务；成功后服务立即连接，失败只提示一次，并在弹窗里给出 `adb shell pm grant com.tailg.cast android.permission.WRITE_SECURE_SETTINGS` 的授权方法。
+- **全量官方清理/诊断指令**：主题页诊断清理补齐官方 `OTA act=1/5/6`、`RIDE clean`、`COREDUMP REQUEST(result=0)`、`UPDATE` / `8773EWP_UPDATE GET_DISKSPACE`、`INSIDENAVI remove_cache` 等指令。
+
+### 修复
+- **Wi-Fi / 17818 主题上传完全对齐官方**：
+  - 修复点击换主题时停止 `ProbeService` 顺带调用 `WifiLink.release()` 导致车机 Wi-Fi 立刻断开的问题（新增 `keepWifiOnStop` 保持热点不断开，断线自动重连）。
+  - 修复大主题包（28~30MB）传输超过 6 秒时 `17818` 控制口被车机超时踢断的问题：补齐首包握手（`TUC GET` + `01 01` + `01 17`）、2 秒周期 `02 01` 心跳保活、收到车机 `02 01` 立刻回包、`auto_power_off_state=1` 时补发 `OTA act=7`，以及安装后 22 秒合成窗口 + 5 秒轮询。
+  - `ProbeService` 收到车机 `02 01` 心跳帧同样立刻回复 `02 01`。
+- **BLE 通道完全对齐官方协议**：
+  - 修复 BLE 上行发包封帧协议：按官方 `ir` / `vf` / `l2` 实现 `\0` + 2 字节校验和 + 100 字节分片 + 固定 104 字节 `[0xFE, seqHi, seqLo, payload, 0xFF, 0x00...]` 封帧，解决车机忽略裸 JSON 上行指令的问题。
+  - 连接状态机改为严格串行：`requestConnectionPriority(HIGH)` → `discoverServices`（5s 重试）→ `WRITE_TYPE_NO_RESPONSE(1)` + CCCD `2902` → `requestMtu(247)`（失败降级 + 3.5s 超时）→ 就绪后后台发送 `msg_id=13` / `TUC GET` / `PAIR get_pairinfo` / `CAR_INFO`。
+  - 新增 `onCharacteristicWrite` 回调驱动串行写队列（3s 超时兜底）、256 包重传缓存（响应车机 `packet_loss_index` / `cur_package_index`）以及 10 秒无数据看门狗。
+- **主题安装被误报为 Broken pipe**：`act=4 type=1 result=0` 表示车机已受理安装，之后车机重启断开 17818 是正常现象。现在会显示「安装已提交，仪表重启后请查看主题」，不再报“上传失败”。
+- **正确识别车机任务状态**：`upresult=0` 视为上一个主题安装成功（不再叫“未完成任务”）；`upresult=3` 视为“已收齐未安装”，新上传前先用 `act=5` + `act=6` 清掉暂存区释放空间。
+- **档位检查对齐官方**：有效驻车/空挡值为 `-1 / 0 / 255`，不再用 `gears > 0` 误拒 255，同时仍拒绝 `gears=3` 这类非驻车档。
+- **空间提示更明确**：车机可用空间低于包体两倍时提示“可能报 upresult=1，建议清理或改用精简主题”。
+- **主题安装结果上报云端**：安装成功/失败后自动调用官方 `api/theme/notifyUpgradeStatus`（`status_code=502/501`），参数用云端 token、车机 UC 版本、主题 `themeversion` 和本地 task。云端不认 task 或网络失败只写 `THEME_CLOUD` 日志，不影响车机安装。
+- **启动时误报「特权服务未检测到」**：`PrivKitBridge` 新增 `connected` / `startupDone` 两个 `StateFlow`，首页授权提醒、权限中心与「我的」页改为订阅连接状态；启动时自动连接流程没结束前不再弹「有授权尚未就绪」，连接成功后警告自动消失，不再需要点进权限页才刷新。
+- **无障碍状态同样改为可观察**：`NavAccessibility.enabled` 用 `StateFlow` 广播，启动自动开启成功后首页「管理常用目的地」会立即从「手动点击开始导航」变为「全自动」，不会停留在旧状态。
+- **仪表主题上传文件名对齐官方**：按官方云端 `theme_file_name` / `ini_file_name` 规则重命名上传文件，改为 `<ThemeID>_<版本>_theme_<md5前10>_config.ini` 与 `..._package.zip`。
+- **补齐官方安装前复查与任务防串台**：文件传完后先发一次 `THEME act=4 type=0` 复查车辆状态，再发 `act=4 type=1` 触发校验安装；`act=1` 回包不再按 `func` 过滤，避免车机卡在 `WALLPAPER` 任务时误报未应答。
 
 ## [v0.4.0] - 2026-11-20
 

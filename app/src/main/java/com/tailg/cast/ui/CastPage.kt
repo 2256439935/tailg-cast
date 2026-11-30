@@ -16,41 +16,48 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tailg.cast.NavAccessibility
 import com.tailg.cast.PrivKitBridge
+import com.tailg.cast.R
+import com.tailg.cast.ui.theme.TailgTheme
 import com.tailg.probe.NavFavorites
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -65,6 +72,7 @@ private val BITRATE_OPTIONS = listOf(
     "8M" to 8_000_000,
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CastPage(
     snap: AppSnapshot,
@@ -75,18 +83,16 @@ fun CastPage(
     onStartCast: () -> Unit,
     onStartServiceAndCast: () -> Unit,
     onStopCast: () -> Unit,
-    onCarlifeMode: (Boolean) -> Unit,
-    onAmapCarUi: (Boolean) -> Unit,
-    onHeight: (Int) -> Unit,
-    onBitrate: (Int) -> Unit,
-    onFps: (Int) -> Unit,
+    onCastMode: (CastMode) -> Unit,
+    onApplyQuality: (height: Int, bitrate: Int, fps: Int) -> Unit,
     onPreview: () -> Unit,
     onOpenNav: () -> Unit,
-    onOpenSettings: () -> Unit,
+    onOpenCarPair: () -> Unit,
     onOpenPermissions: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val cfg = snap.cfg
+    val sem = TailgTheme.colors
     val latestCasting by rememberUpdatedState(snap.casting)
     val latestBytes by rememberUpdatedState(snap.bytes)
     var bitrateSamples by remember { mutableStateOf(emptyList<Pair<Long, Long>>()) }
@@ -98,20 +104,15 @@ fun CastPage(
     var favorites by remember { mutableStateOf(NavFavorites.list(ctx)) }
     var activeFavId by remember { mutableStateOf(NavFavorites.activeId(ctx)) }
     var navAuto by remember { mutableStateOf(NavFavorites.isAutoStart(ctx)) }
-    val accessibilityOn = NavAccessibility.isEnabled(ctx)
-    var privSettled by remember { mutableStateOf(PrivKitBridge.isConnected()) }
+    val accessibilityOn by NavAccessibility.enabled.collectAsState()
+    val privConnected by PrivKitBridge.connected.collectAsState()
+    val privStartupDone by PrivKitBridge.startupDone.collectAsState()
 
     LaunchedEffect(Unit) {
         favorites = NavFavorites.list(ctx)
         activeFavId = NavFavorites.activeId(ctx)
         navAuto = NavFavorites.isAutoStart(ctx)
-    }
-
-    LaunchedEffect(Unit) {
-        if (!privSettled) {
-            delay(1200)
-            privSettled = true
-        }
+        NavAccessibility.isEnabled(ctx)
     }
 
     LaunchedEffect(Unit) {
@@ -140,7 +141,16 @@ fun CastPage(
         }
     }
 
-    val privMissing = privSettled && !PrivKitBridge.isConnected()
+    // 特权服务启动时要等自动连接流程跑完；再连续断开 2 秒才提示，避免刚启动闪一下警告。
+    var privMissing by remember { mutableStateOf(false) }
+    LaunchedEffect(privConnected, privStartupDone) {
+        if (privConnected || !privStartupDone) {
+            privMissing = false
+        } else {
+            delay(2_000)
+            privMissing = !privConnected
+        }
+    }
     val basicMissing = !snap.permissionsOk
     if (privMissing || basicMissing) {
         val missingText = listOfNotNull(
@@ -150,7 +160,7 @@ fun CastPage(
         Surface(
             onClick = onOpenPermissions,
             shape = RoundedCornerShape(16.dp),
-            color = WarnAmber.copy(alpha = 0.14f),
+            color = sem.warnContainer,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
@@ -161,7 +171,7 @@ fun CastPage(
                 Icon(
                     Icons.Filled.Notifications,
                     contentDescription = null,
-                    tint = WarnAmber,
+                    tint = sem.warnText,
                     modifier = Modifier.size(20.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -193,7 +203,7 @@ fun CastPage(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 ChipRow(
@@ -426,47 +436,7 @@ fun CastPage(
         }
     }
 
-    // 1.5 CarLife 车联转发模式
-    SectionCard(
-        title = "CarLife 车联模式",
-        subtitle = if (cfg.carlifeMode) {
-            "已启用：已 Root 自动拉起 Car+；未 Root 需先在 Car+ 手动点去连接"
-        } else {
-            "接收本机 CarLife (127.0.0.1:7240) 转发给台铃（可选 Root 自动拉起）"
-        },
-        icon = Icons.Filled.PlayArrow,
-        helpText = "有两种启动方式：\n" +
-            "1) 已 Root（推荐）：在 KernelSU/Magisk 给本 App 授权后，直接点「开始投屏」，会自动拉起 Car+ 车联并转发画面。\n" +
-            "2) 未 Root：受系统签名权限（CAR_LINK）限制，第三方 App 无法自动拉起或直跳 Car+ 连接页，需先手动到系统「设置 → 连接与共享 → Car+ 车联」点「去连接（百度 CarLife+）」，再切回点「开始投屏」（免 Root 全自动建议使用默认的虚拟屏 + Shizuku 模式）。",
-        action = {
-            Switch(
-                checked = cfg.carlifeMode,
-                onCheckedChange = onCarlifeMode,
-            )
-        },
-    ) {}
-
-    // 1.6 导航精简车机版（UCar / CarLink 入口，高德 & 百度均支持）
-    if (!cfg.carlifeMode) {
-        SectionCard(
-            title = "导航精简车机版 (UCar)",
-            subtitle = if (cfg.amapCarUi) {
-                "已启用：高德 / 百度均以精简车机界面启动（无广告/大地图）"
-            } else {
-                "用精简车机界面启动高德 / 百度地图（免 Root / 免 Car+）"
-            },
-            icon = Icons.Filled.LocationOn,
-            helpText = "开启后，虚拟屏模式会调用高德（UcarSplashActivity）或百度（HiCarWelcomeScreen）内置的精简车机入口，画面只有地图与大按钮，没有手机版广告和底部栏。",
-            action = {
-                Switch(
-                    checked = cfg.amapCarUi,
-                    onCheckedChange = onAmapCarUi,
-                )
-            },
-        ) {}
-    }
-
-    // 2. 快捷出发（导航地图、目的地与自动导航）
+    // 2. 快捷出发（高频操作：置顶到主控台正下方）
     val activeFav = favorites.firstOrNull { it.id == activeFavId }
     val mapLabel = NavFavorites.shortLabelFor(mapProvider)
     SectionCard(
@@ -474,9 +444,9 @@ fun CastPage(
         subtitle = if (navAuto && activeFav != null) {
             "投屏后用${mapLabel}前往「${activeFav.name}」"
         } else {
-            "投屏时自动打开${mapLabel}导航"
+            "开启右侧开关后，投屏时自动拉起${mapLabel}导航"
         },
-        icon = Icons.Filled.LocationOn,
+        iconPainter = painterResource(R.drawable.ic_ctrl_navigation),
         helpText = "可切换高德地图或百度地图作为投屏导航应用；开启自动导航后，每次开始投屏会自动打开对应路线页前往选中的目的地。",
         action = {
             Switch(
@@ -488,16 +458,27 @@ fun CastPage(
             )
         },
     ) {
+        Text(
+            "导航应用",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         ChipRow(
             options = listOf("高德地图", "百度地图"),
             selected = NavFavorites.labelFor(mapProvider),
         ) { picked ->
             onSwitchMap(if (picked == "百度地图") NavFavorites.MAP_BAIDU else NavFavorites.MAP_AMAP)
         }
+        Text(
+            if (navAuto) "默认目的地" else "默认目的地（开启上方开关后自动出发）",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         if (favorites.isNotEmpty()) {
             ChipRow(
                 options = favorites.map { it.name },
                 selected = activeFav?.name,
+                modifier = Modifier.alpha(if (navAuto) 1f else 0.68f),
             ) { pickedName ->
                 val target = favorites.firstOrNull { it.name == pickedName } ?: return@ChipRow
                 activeFavId = target.id
@@ -510,14 +491,20 @@ fun CastPage(
             title = "管理常用目的地",
             subtitle = "已存 ${favorites.size} 个 · ${if (accessibilityOn) "自动开始导航已开启" else "手动点击开始导航"}",
             badge = if (accessibilityOn) "全自动" else null,
+            badgeTone = PillTone.Ok,
         ) { onOpenNav() }
     }
 
-    // 3. 画面显示
+    // 3. 画面与投屏模式（收拢画质与 CarLife/UCar 模式选择）
+    val currentMode = cfg.castMode
     SectionCard(
-        title = "画面显示",
-        icon = Icons.Filled.Settings,
-        helpText = "车机仪表画布固定为 1024×600。若部分内容被车机底部状态栏遮挡，可适当调小画面高度（上下会自动补黑边）；码率和帧率越高画面越清晰流畅。",
+        title = "画面与投屏模式",
+        iconPainter = painterResource(R.drawable.ic_ctrl_display),
+        helpText = "车机仪表画布固定为 1024×600。若部分内容被车机底部状态栏遮挡，可适当调小画面高度（上下会自动补黑边）。\n\n" +
+            "投屏模式说明：\n" +
+            "• 虚拟屏：在独立虚拟屏启动标准版地图。\n" +
+            "• 精简车机：调用高德（UcarSplashActivity）或百度（HiCarWelcomeScreen）内置精简车机界面，免 Root 无广告。\n" +
+            "• CarLife：接收本机 Car+ 车联转发；已 Root 会自动拉起 Car+，未 Root 需先在系统「设置 → 连接与共享 → Car+ 车联」手动点去连接。",
         action = {
             TextButton(onClick = { showQuality = true }) {
                 Text("调整", fontSize = 13.sp)
@@ -525,27 +512,84 @@ fun CastPage(
         },
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatTile("画面高度", "${cfg.contentHeight}", "px", Modifier.weight(1f))
-            StatTile("清晰度", bitrateLabel(cfg.bitrate), "", Modifier.weight(1f))
-            StatTile("帧率", "${cfg.fps}", "fps", Modifier.weight(1f))
+            StatTile(
+                "画面高度",
+                "${cfg.contentHeight}",
+                "px",
+                Modifier.weight(1f),
+                showChevron = false,
+            ) { showQuality = true }
+            StatTile(
+                "清晰度",
+                bitrateValueLabel(cfg.bitrate),
+                bitrateUnitLabel(cfg.bitrate),
+                Modifier.weight(1f),
+                showChevron = false,
+            ) { showQuality = true }
+            StatTile(
+                "帧率",
+                "${cfg.fps}",
+                "fps",
+                Modifier.weight(1f),
+                showChevron = false,
+            ) { showQuality = true }
         }
+        Text(
+            "投屏模式",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            CastMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    selected = currentMode == mode,
+                    onClick = { onCastMode(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = CastMode.entries.size,
+                    ),
+                    icon = {},
+                ) {
+                    Text(mode.label, fontSize = 13.sp, maxLines = 1)
+                }
+            }
+        }
+        Text(
+            currentMode.hint,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 
-    // 4. 连接与高级设置
+    // 4. 车机连接（直达配对弹窗）
     SectionCard(
-        title = "车机与高级设置",
+        title = "车机连接",
         icon = Icons.Filled.Build,
     ) {
         ActionRow(
             title = "车机 Wi-Fi / 蓝牙配对",
             subtitle = if (cfg.carSsid.isNotBlank()) "当前车机：${cfg.carSsid}" else "扫码或输入车机热点",
-            badge = if (snap.wifiConnected || snap.bleConnected) "已连接" else null,
-        ) { onOpenSettings() }
+            badge = when {
+                snap.wifiConnected || snap.bleConnected -> "已连接"
+                cfg.carSsid.isNotBlank() -> "已配对"
+                else -> "去配对"
+            },
+            badgeTone = when {
+                snap.wifiConnected || snap.bleConnected -> PillTone.Ok
+                cfg.carSsid.isNotBlank() -> PillTone.Neutral
+                else -> PillTone.Warn
+            },
+        ) { onOpenCarPair() }
     }
 
     if (showQuality) {
-        var customText by remember { mutableStateOf(cfg.contentHeight.toString()) }
-        var customError by remember { mutableStateOf<String?>(null) }
+        var draftHeight by remember(showQuality) { mutableIntStateOf(cfg.contentHeight) }
+        var draftBitrate by remember(showQuality) { mutableIntStateOf(cfg.bitrate) }
+        var draftFps by remember(showQuality) { mutableIntStateOf(cfg.fps) }
+        var customText by remember(showQuality) { mutableStateOf(cfg.contentHeight.toString()) }
+        var customError by remember(showQuality) { mutableStateOf<String?>(null) }
+
         AlertDialog(
             onDismissRequest = { showQuality = false },
             title = { Text("画质设置") },
@@ -561,38 +605,32 @@ fun CastPage(
                     )
                     ChipFlow(
                         HEIGHT_PRESETS.map { if (it == 600) "600 全屏" else it.toString() },
-                        heightLabel(cfg.contentHeight),
+                        heightLabel(draftHeight),
                     ) { picked ->
-                        onHeight(picked.substringBefore(" ").toInt())
+                        val h = picked.substringBefore(" ").toInt()
+                        draftHeight = h
+                        customText = h.toString()
+                        customError = null
                     }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = customText,
-                            onValueChange = { v ->
-                                customText = v.filter { it.isDigit() }.take(3)
+                    OutlinedTextField(
+                        value = customText,
+                        onValueChange = { v ->
+                            val clean = v.filter { it.isDigit() }.take(3)
+                            customText = clean
+                            val parsed = clean.toIntOrNull()
+                            if (parsed != null && parsed in 160..600) {
+                                draftHeight = parsed
                                 customError = null
-                            },
-                            label = { Text("自定义 160–600") },
-                            singleLine = true,
-                            isError = customError != null,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            onClick = {
-                                val h = customText.toIntOrNull()
-                                if (h == null || h !in 160..600) {
-                                    customError = "请输入 160–600 的整数"
-                                } else {
-                                    customError = null
-                                    onHeight(h)
-                                }
-                            },
-                        ) { Text("应用") }
-                    }
+                            } else {
+                                customError = null
+                            }
+                        },
+                        label = { Text("自定义高度 160–600") },
+                        singleLine = true,
+                        isError = customError != null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                     if (customError != null) {
                         Text(
                             customError.orEmpty(),
@@ -608,9 +646,9 @@ fun CastPage(
                     )
                     ChipFlow(
                         BITRATE_OPTIONS.map { it.first },
-                        bitrateLabel(cfg.bitrate),
+                        bitrateLabel(draftBitrate),
                     ) { picked ->
-                        onBitrate(BITRATE_OPTIONS.first { it.first == picked }.second)
+                        draftBitrate = BITRATE_OPTIONS.first { it.first == picked }.second
                     }
 
                     Text(
@@ -620,19 +658,32 @@ fun CastPage(
                     )
                     ChipFlow(
                         listOf("24", "30"),
-                        cfg.fps.toString(),
-                    ) { picked -> onFps(picked.toInt()) }
+                        draftFps.toString(),
+                    ) { picked -> draftFps = picked.toInt() }
 
                     Text(
-                        "选 600 为全屏；数值越小，上下黑边越多。改完立即生效。",
+                        "选 600 为全屏；数值越小，上下黑边越多。点「应用」一次性生效。",
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             },
+            dismissButton = {
+                TextButton(onClick = { showQuality = false }) { Text("取消") }
+            },
             confirmButton = {
-                TextButton(onClick = { showQuality = false }) { Text("完成") }
+                TextButton(
+                    onClick = {
+                        val h = customText.toIntOrNull()
+                        if (h == null || h !in 160..600) {
+                            customError = "请输入 160–600 的整数"
+                        } else {
+                            onApplyQuality(h, draftBitrate, draftFps)
+                            showQuality = false
+                        }
+                    },
+                ) { Text("应用") }
             },
         )
     }
@@ -660,6 +711,13 @@ private fun heightLabel(height: Int): String? = when {
 
 private fun bitrateLabel(value: Int): String =
     BITRATE_OPTIONS.firstOrNull { it.second == value }?.first ?: "${value / 1000}k"
+
+private fun bitrateValueLabel(value: Int): String =
+    BITRATE_OPTIONS.firstOrNull { it.second == value }?.first?.removeSuffix("M")
+        ?: "${value / 1000}"
+
+private fun bitrateUnitLabel(value: Int): String =
+    if (BITRATE_OPTIONS.any { it.second == value }) "Mbps" else "kbps"
 
 private fun formatBitrate(kbps: Long): String =
     if (kbps >= 1000) {

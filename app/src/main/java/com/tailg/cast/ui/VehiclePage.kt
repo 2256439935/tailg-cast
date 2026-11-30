@@ -10,25 +10,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -39,18 +42,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tailg.cast.ChargeState
 import com.tailg.cast.GeocodeHelper
+import com.tailg.cast.R
 import com.tailg.cast.VehicleStatus
+import com.tailg.cast.WgsGcj
+import com.tailg.cast.ui.theme.TailgTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+internal fun cleanAddress(raw: String): String {
+    return raw.trim()
+        .removePrefix("中国")
+        .replace(Regex("""\s*(?:邮政编码|邮编)\s*[:：]?\s*\d+\s*$"""), "")
+        .trim()
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun VehiclePage(
     snap: AppSnapshot,
@@ -74,7 +88,7 @@ fun VehiclePage(
         SectionCard(
             title = "云端车辆状态",
             subtitle = "登录后自动展示电量、续航、位置、设备信息和全部车型参数。",
-            icon = Icons.Filled.LocationOn,
+            iconPainter = painterResource(R.drawable.ic_nav_scooter),
         ) {
             EmptyHint("还没有配置云端 token。可以直接手机号登录，或去设置里手动粘贴 token。")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -148,6 +162,7 @@ fun VehiclePage(
                 ) { Text("重新获取") }
             }
         }
+        LocalCarQuickCard(snap = snap, onOpenCar = onOpenCar, onOpenTheme = onOpenTheme)
         return
     }
 
@@ -173,60 +188,92 @@ fun VehiclePage(
     VehiclePosition(status)
 
     SectionCard("车辆信息", icon = Icons.Filled.Info) {
+        val archiveSubtitle = listOfNotNull(
+            status.model.takeIf { it.isNotBlank() },
+            if (status.features.isNotEmpty()) "智能功能 ${status.features.count { it.supported }} 项" else null,
+        ).joinToString(" · ").ifBlank { "车型 / 车架号 / 智能功能" }
+
         ActionRow(
-            "车辆档案与配置",
-            listOfNotNull(
-                status.model.takeIf { it.isNotBlank() },
-                status.frame.takeIf { it.isNotBlank() },
-                if (status.features.isNotEmpty()) "智能功能 ${status.features.count { it.supported }} 项" else null,
-            ).joinToString(" · ").ifBlank { "车型 / 车架号 / 智能功能" },
+            title = "车辆档案与配置",
+            subtitle = archiveSubtitle,
+            subtitleMaxLines = 1,
         ) { showArchive = true }
         ActionRow(
-            "账号与诊断",
-            "登录状态与原始车况数据",
+            title = "账号与诊断",
+            subtitle = "登录状态与原始车况数据",
         ) { showDiagnostics = true }
     }
 
     if (showArchive) {
-        DetailDialog("车辆档案与配置", onClose = { showArchive = false }) {
-            val profile = profileItems(status)
-            if (profile.isNotEmpty()) {
-                Text("车辆档案", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                InfoGrid(profile)
-            }
-            val device = deviceItems(status)
-            if (device.isNotEmpty()) {
-                Text("设备与网络", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                InfoGrid(device)
-            }
-            if (status.features.isNotEmpty()) {
-                Text("智能功能", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                val supported = status.features.filter { it.supported }
-                val missing = status.features.filterNot { it.supported }
-                if (supported.isNotEmpty()) {
-                    Text(
-                        "已支持",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        supported.forEach { StatusPill(it.name, PillTone.Ok) }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showArchive = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text("车辆档案与配置", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "点击任意编码即可复制",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                    TextButton(onClick = { showArchive = false }) { Text("关闭") }
                 }
-                if (missing.isNotEmpty()) {
-                    Text(
-                        "未配备",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        missing.forEach { StatusPill(it.name, PillTone.Neutral) }
+
+                val profile = profileItems(status)
+                if (profile.isNotEmpty()) {
+                    Text("车辆档案", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    InfoGrid(profile, copyable = true)
+                }
+                val device = deviceItems(status)
+                if (device.isNotEmpty()) {
+                    Text("设备与网络", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    InfoGrid(device, copyable = true)
+                }
+                if (status.features.isNotEmpty()) {
+                    Text("智能功能", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    val supported = status.features.filter { it.supported }
+                    val missing = status.features.filterNot { it.supported }
+                    if (supported.isNotEmpty()) {
+                        Text(
+                            "已支持",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            supported.forEach { StatusPill(it.name, PillTone.Ok) }
+                        }
+                    }
+                    if (missing.isNotEmpty()) {
+                        Text(
+                            "未配备",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            missing.forEach { StatusPill(it.name, PillTone.Neutral) }
+                        }
                     }
                 }
             }
@@ -234,8 +281,30 @@ fun VehiclePage(
     }
 
     if (showBattery && batItems.isNotEmpty()) {
-        DetailDialog("电池详情", onClose = { showBattery = false }) {
-            InfoGrid(batItems)
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showBattery = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("电池详情", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { showBattery = false }) { Text("关闭") }
+                }
+                InfoGrid(batItems, copyable = true)
+            }
         }
     }
 
@@ -261,6 +330,7 @@ private fun VehicleHeader(
     onRefresh: () -> Unit,
     onVoltageClick: (() -> Unit)? = null,
 ) {
+    val sem = TailgTheme.colors
     SectionCard(
         title = s.nickname.ifBlank { s.model.ifBlank { "车辆状态" } },
         subtitle = listOfNotNull(
@@ -297,10 +367,10 @@ private fun VehicleHeader(
 
         val battery = s.battery
         val batteryColor = when {
-            battery == null -> MutedDot
-            battery <= 20 -> BadRed
-            battery <= 50 -> WarnAmber
-            else -> OkGreen
+            battery == null -> sem.mutedDot
+            battery <= 20 -> sem.bad
+            battery <= 50 -> sem.warn
+            else -> sem.ok
         }
         Row(verticalAlignment = Alignment.Bottom) {
             Text(
@@ -337,17 +407,18 @@ private fun VehicleHeader(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatTile(
-                "电池电压",
-                s.voltage?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
-                if (s.voltage == null) "" else "V",
-                Modifier.weight(1f),
+                label = "电池电压",
+                value = s.voltage?.let { String.format(Locale.US, "%.1f", it) } ?: "—",
+                unit = if (s.voltage == null) "" else "V",
+                modifier = Modifier.weight(1f),
                 onClick = onVoltageClick,
             )
             StatTile(
-                "仪表总里程",
-                if (totalMileage >= 0) "$totalMileage" else "待连车机",
-                if (totalMileage >= 0) "km" else "",
-                Modifier.weight(1f),
+                label = "仪表总里程",
+                value = if (totalMileage >= 0) "$totalMileage" else "待连车机",
+                unit = if (totalMileage >= 0) "km" else "",
+                modifier = Modifier.weight(1f),
+                valueMuted = totalMileage < 0,
             )
         }
     }
@@ -360,6 +431,9 @@ private fun VehiclePosition(s: VehicleStatus) {
     val lat = s.latitude
     val lon = s.longitude
     val hasCoord = lat != null && lon != null
+    val gcjCoord = remember(lat, lon) {
+        if (lat != null && lon != null) WgsGcj.toGcj(lat, lon) else null
+    }
     var resolvedAddress by remember(lat, lon) { mutableStateOf<String?>(null) }
     var resolving by remember(lat, lon) { mutableStateOf(false) }
 
@@ -373,7 +447,7 @@ private fun VehiclePosition(s: VehicleStatus) {
         }
     }
 
-    val displayAddress = s.address.ifBlank { resolvedAddress.orEmpty() }
+    val displayAddress = cleanAddress(s.address.ifBlank { resolvedAddress.orEmpty() })
 
     SectionCard(
         title = "车辆位置",
@@ -401,10 +475,11 @@ private fun VehiclePosition(s: VehicleStatus) {
                     EmptyHint("暂无文字地址")
                 }
             }
-            if (hasCoord) {
+            if (gcjCoord != null) {
                 InfoLine(
-                    "定位坐标",
-                    String.format(Locale.US, "%.6f, %.6f", lat, lon),
+                    "定位坐标 (GCJ-02)",
+                    String.format(Locale.US, "%.6f, %.6f", gcjCoord.first, gcjCoord.second),
+                    copyable = true,
                 )
             }
             if (s.gpsTime.isNotBlank()) InfoLine("更新时间", s.gpsTime)
@@ -493,15 +568,18 @@ private fun LocalCarQuickCard(
         ActionRow(
             title = "仪表控制",
             subtitle = "实时车况、日夜模式、结束导航",
+            iconPainter = painterResource(R.drawable.ic_nav_scooter),
             badge = when {
                 snap.carConnected -> "Wi-Fi 已连"
                 snap.bleConnected -> "蓝牙已连"
                 else -> "未连接"
             },
+            badgeTone = if (online) PillTone.Ok else PillTone.Neutral,
         ) { onOpenCar() }
         ActionRow(
             title = "仪表主题与壁纸",
             subtitle = "更换仪表盘皮肤",
+            iconPainter = painterResource(R.drawable.ic_ctrl_theme),
         ) { onOpenTheme() }
     }
 }
@@ -513,26 +591,90 @@ private fun VehicleRemote(
     onRemote: (String) -> Unit,
     onTire: () -> Unit,
 ) {
+    var pendingRemote by remember { mutableStateOf<Pair<String, String>?>(null) }
+
     SectionCard(
         title = "常用控车",
         icon = Icons.Filled.Lock,
-        helpText = "远控指令通过车辆 4G 网络下发；部分车型需打开电门（ACC）才响应开座桶或胎压查询。",
+        helpText = "远控指令通过车辆 4G 网络下发；部分车型需打开电门（ACC）才响应开座桶或胎压查询。解锁、锁车与开座桶需二次确认防止误触。",
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            QuickTileButton("一键解锁", Icons.Filled.Check, !busy, Modifier.weight(1f), PillTone.Ok) { onRemote("unlock") }
-            QuickTileButton("设防锁车", Icons.Filled.Lock, !busy, Modifier.weight(1f), PillTone.Warn) { onRemote("lock") }
+            QuickTileButton(
+                label = "一键解锁",
+                iconPainter = painterResource(R.drawable.ic_ctrl_unlock),
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                tone = PillTone.Ok,
+            ) { pendingRemote = "unlock" to "确认远程解锁车辆？" }
+            QuickTileButton(
+                label = "设防锁车",
+                icon = Icons.Filled.Lock,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                tone = PillTone.Warn,
+            ) { pendingRemote = "lock" to "确认远程设防锁车？" }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            QuickTileButton("一键寻车", Icons.Filled.Search, !busy, Modifier.weight(1f), PillTone.Info) { onRemote("search") }
-            QuickTileButton("打开座桶", Icons.Filled.Star, !busy, Modifier.weight(1f), PillTone.Info) { onRemote("openCushion") }
+            QuickTileButton(
+                label = "一键寻车",
+                iconPainter = painterResource(R.drawable.ic_ctrl_horn),
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                tone = PillTone.Info,
+            ) { onRemote("search") }
+            QuickTileButton(
+                label = "打开座桶",
+                iconPainter = painterResource(R.drawable.ic_ctrl_seat),
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                tone = PillTone.Info,
+            ) { pendingRemote = "openCushion" to "确认远程打开座桶？" }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            QuickTileButton("刷新车况", Icons.Filled.Refresh, !busy, Modifier.weight(1f), PillTone.Neutral) { onRemote("status") }
-            QuickTileButton("查看胎压", Icons.Filled.Info, !busy, Modifier.weight(1f), PillTone.Neutral, onTire)
+            QuickTileButton(
+                label = "主动查车况",
+                icon = Icons.Filled.Refresh,
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                tone = PillTone.Neutral,
+            ) { onRemote("status") }
+            QuickTileButton(
+                label = "查看胎压",
+                iconPainter = painterResource(R.drawable.ic_ctrl_tire),
+                enabled = !busy,
+                modifier = Modifier.weight(1f),
+                tone = PillTone.Neutral,
+                onClick = onTire,
+            )
         }
         if (note.isNotBlank() && !note.isErrorNote()) {
             NoteBox(formatRemoteNote(note), error = false, mono = false)
         }
+    }
+
+    pendingRemote?.let { (action, title) ->
+        val desc = when (action) {
+            "unlock" -> "将通过 4G 网络下发远程解锁指令。"
+            "lock" -> "将通过 4G 网络下发设防锁车指令。"
+            "openCushion" -> "将通过 4G 网络下发开座桶指令，请确认车辆周边安全。"
+            else -> "将通过 4G 网络下发远控指令。"
+        }
+        AlertDialog(
+            onDismissRequest = { pendingRemote = null },
+            title = { Text(title) },
+            text = { Text(desc, fontSize = 13.sp, lineHeight = 20.sp) },
+            dismissButton = {
+                TextButton(onClick = { pendingRemote = null }) { Text("取消") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRemote = null
+                        onRemote(action)
+                    },
+                ) { Text("确认执行") }
+            },
+        )
     }
 }
 
@@ -569,7 +711,7 @@ private fun VehicleDiagnosticsContent(
     }
     InfoLine("登录时间", formatTokenTime(snap.cfg.cloudTokenAt))
     InfoLine("已用", if (ageDays >= 0) "$ageDays 天" else "未知（旧 token）")
-    InfoLine("车机 IMEI", snap.cfg.carImei.ifBlank { s.imei.ifBlank { "—" } })
+    InfoLine("车机 IMEI", snap.cfg.carImei.ifBlank { s.imei.ifBlank { "—" } }, copyable = true)
     if (ageDays >= 25) {
         Text(
             "token 已用 $ageDays 天，原厂接口约 30 天有效；可能很快要重新登录。",
@@ -580,7 +722,7 @@ private fun VehicleDiagnosticsContent(
     }
     if (s.extras.isNotEmpty()) {
         Text("其他参数", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        InfoGrid(s.extras.map { it.label to it.value })
+        InfoGrid(s.extras.map { it.label to it.value }, copyable = true)
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -611,20 +753,6 @@ private fun VehicleDiagnosticsContent(
             }
         }
     }
-}
-
-@Composable
-private fun RemoteButton(
-    label: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    FilledTonalButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.height(46.dp),
-    ) { Text(label) }
 }
 
 @Composable
@@ -710,6 +838,6 @@ private fun clockText(ts: Long): String =
 
 private fun formatTokenTime(ts: Long): String {
     if (ts <= 0) return "未知"
-    return java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    return SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         .format(Date(ts))
 }

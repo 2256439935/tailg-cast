@@ -19,14 +19,13 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -34,6 +33,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -51,6 +54,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tailg.cast.GeocodeHelper
 import com.tailg.cast.NavAccessibility
 import com.tailg.cast.NavText
+import com.tailg.cast.R
 import com.tailg.probe.NavAutoState
 import com.tailg.probe.NavFavorites
 import kotlinx.coroutines.Dispatchers
@@ -80,6 +84,8 @@ fun NavPage(
     var navAuto by remember { mutableStateOf(NavFavorites.isAutoStart(ctx)) }
     var accessibilityOn by remember { mutableStateOf(NavAccessibility.isEnabled(ctx)) }
     var enablingA11y by remember { mutableStateOf(false) }
+    val a11yFlow by NavAccessibility.enabled.collectAsState()
+    LaunchedEffect(a11yFlow) { accessibilityOn = a11yFlow }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -131,7 +137,6 @@ fun NavPage(
     }
 
     fun openAddFavorite() {
-        // 添加收藏点直接进地图选点，不再让用户手填经纬度。
         editingFav = null
         mapMode = "add"
         val anchor = favorites.firstOrNull { it.id == activeFavId } ?: favorites.firstOrNull()
@@ -155,7 +160,6 @@ fun NavPage(
         f.dev = 0
         f.address = address.trim()
         NavFavorites.save(ctx, f)
-        // 刚添加的收藏点通常就是这次要去的终点，直接设为当前目的地。
         if (f.id.isNotBlank()) NavFavorites.setActive(ctx, f.id)
         reloadNav()
         mapOpen = false
@@ -210,8 +214,8 @@ fun NavPage(
     }
 
     fun coordsLabel(f: NavFavorites.Favorite): String =
-        String.format(Locale.US, "%.6f, %.6f", f.lat, f.lon) +
-            if (f.dev == 1) " · WGS-84" else " · GCJ-02"
+        String.format(Locale.US, "%.5f, %.5f", f.lat, f.lon) +
+            if (f.dev == 1) " · WGS-84" else ""
 
     fun geocodeAddress() {
         val q = editAddr.ifBlank { editName }.trim()
@@ -244,8 +248,8 @@ fun NavPage(
 
     SectionCard(
         title = "自动导航",
-        icon = Icons.Filled.PlayArrow,
-        helpText = "支持高德地图和百度地图。投屏启动后自动打开对应骑行/摩托车导航，首次使用需在手机上点一次「同意」。开启无障碍服务后可自动帮你点击「开始导航」。",
+        iconPainter = painterResource(R.drawable.ic_ctrl_navigation),
+        helpText = "支持高德地图和百度地图。投屏启动后自动打开对应骑行 / 摩托车导航，首次使用需在手机上点一次「同意」。开启无障碍服务后可自动帮你点击「开始导航」。",
     ) {
         Text("导航地图", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         ChipRow(
@@ -319,12 +323,7 @@ fun NavPage(
     SectionCard(
         title = "常用目的地",
         icon = Icons.Filled.LocationOn,
-        helpText = "添加收藏点会直接打开地图：搜索地名/地址或点地图选点，备注会作为收藏点名称。地图坐标按 GCJ-02 保存。",
-        action = {
-            IconButton(onClick = { reloadNav() }) {
-                Icon(Icons.Filled.Refresh, contentDescription = "刷新")
-            }
-        },
+        helpText = "添加收藏点会直接打开地图：搜索地名 / 地址或点地图选点，备注会作为收藏点名称。地图坐标按 GCJ-02 保存。",
     ) {
         if (favorites.isEmpty()) {
             EmptyHint("还没有收藏点。点下方「添加收藏点」，在地图上搜索或点选位置，填个备注即可。")
@@ -332,6 +331,10 @@ fun NavPage(
             favorites.forEach { f ->
                 val isSelected = f.id == activeFavId
                 Surface(
+                    onClick = {
+                        activeFavId = f.id
+                        NavFavorites.setActive(ctx, f.id)
+                    },
                     shape = RoundedCornerShape(12.dp),
                     color = if (isSelected) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
@@ -357,10 +360,18 @@ fun NavPage(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            Text(f.name, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                            Text(
+                                f.name,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             Text(
                                 f.address.ifBlank { coordsLabel(f) },
                                 fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -406,12 +417,20 @@ fun NavPage(
                     SettingField("名称", editName, { editName = it }, "家 / 公司 / 客户")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SettingField(
-                            "纬度", editLat, { editLat = it }, "30.123456",
-                            decimal = true, modifier = Modifier.weight(1f),
+                            "纬度",
+                            editLat,
+                            { editLat = it },
+                            "30.123456",
+                            decimal = true,
+                            modifier = Modifier.weight(1f),
                         )
                         SettingField(
-                            "经度", editLon, { editLon = it }, "104.123456",
-                            decimal = true, modifier = Modifier.weight(1f),
+                            "经度",
+                            editLon,
+                            { editLon = it },
+                            "104.123456",
+                            decimal = true,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                     ChipRow(
@@ -421,29 +440,39 @@ fun NavPage(
                         editCoordType = if (picked.startsWith("GPS")) 1 else 0
                     }
                     SettingField("备注/地址", editAddr, { editAddr = it }, "可选")
-                    Text(
-                        "从高德或百度地点详情复制坐标，或点「粘贴坐标」从剪贴板解析。GCJ-02 选高德/百度；手机 GPS 原始坐标选 WGS-84。地址解析依赖系统 geocoder，国产 ROM 可能不可用；也可以点「在地图上选点」直接搜索地址。",
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                     FilledTonalButton(
                         onClick = { openMapPicker() },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp),
+                            .height(44.dp),
                     ) { Text("在地图上选点") }
-                }
-            },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = { geocodeAddress() }) { Text("地址解析") }
-                    TextButton(onClick = { pasteCoordinates() }) { Text("粘贴坐标") }
-                    TextButton(onClick = { saveFavorite() }) { Text("保存") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { geocodeAddress() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                        ) { Text("地址解析", fontSize = 13.sp) }
+                        OutlinedButton(
+                            onClick = { pasteCoordinates() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp),
+                        ) { Text("粘贴坐标", fontSize = 13.sp) }
+                    }
+                    Text(
+                        "从高德或百度地点详情复制坐标可点「粘贴坐标」；GCJ-02 选高德/百度，手机 GPS 原始坐标选 WGS-84。",
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             },
             dismissButton = {
                 TextButton(onClick = { editorOpen = false }) { Text("取消") }
+            },
+            confirmButton = {
+                TextButton(onClick = { saveFavorite() }) { Text("保存") }
             },
         )
     }
@@ -464,8 +493,11 @@ fun NavPage(
                     editLat = String.format(Locale.US, "%.6f", lat)
                     editLon = String.format(Locale.US, "%.6f", lon)
                     editCoordType = 0
-                    if (note.isNotBlank()) editAddr = note
-                    else if (placeName.isNotBlank()) editAddr = address
+                    if (note.isNotBlank()) {
+                        editAddr = note
+                    } else if (placeName.isNotBlank()) {
+                        editAddr = address
+                    }
                     mapOpen = false
                     Toast.makeText(ctx, "已选点，坐标按 GCJ-02 填", Toast.LENGTH_SHORT).show()
                 }
@@ -500,7 +532,7 @@ fun NavPage(
             title = { Text("开启无障碍服务") },
             text = {
                 Text(
-                    "未能通过 Root/Shizuku 自动开启（请确认已授予 Root 或 Shizuku 权限），也可以手动前往系统设置开启：\n\n设置 → 无障碍 → 已下载的应用 → 王者骑行助手导航服务。\n\nAndroid 13+ 如果提示受限，去 应用信息 → 允许受限设置。",
+                    "未能通过 Root/Shizuku 自动开启（请确认已授予 Root 或 Shizuku 权限），也可以手动前往系统设置开启：\n\n设置 → 无障碍 → 已下载的应用 → 王者骑行助手导航服务。\n\nAndroid 13+ 如果提示受限，去 应用信息 → 允许受限设置。\n\n也可以给一次 adb 权限，之后启动 App 会自动开启：\nadb shell pm grant com.tailg.cast android.permission.WRITE_SECURE_SETTINGS",
                     fontSize = 13.sp,
                     lineHeight = 20.sp,
                 )

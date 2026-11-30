@@ -31,6 +31,7 @@ import android.os.Build;
 public final class WifiLink {
 
     private static ConnectivityManager.NetworkCallback callback;
+    private static volatile Context appCtx;
     private static volatile boolean want;
     private static String wantSsid;
     private static String wantPass;
@@ -55,6 +56,7 @@ public final class WifiLink {
             return;
         }
         release();
+        appCtx = ctx.getApplicationContext();
         want = true;
         wantSsid = ssid;
         wantPass = pass;
@@ -130,12 +132,15 @@ public final class WifiLink {
         want = false;
         if (callback != null) {
             try {
-                ConnectivityManager cm = ProbeService.instance == null ? null
-                        : (ConnectivityManager) ProbeService.instance.getSystemService(Context.CONNECTIVITY_SERVICE);
+                Context c = appCtx != null ? appCtx : ProbeService.instance;
+                ConnectivityManager cm = c == null ? null
+                        : (ConnectivityManager) c.getSystemService(Context.CONNECTIVITY_SERVICE);
                 if (cm != null) cm.unregisterNetworkCallback(callback);
             } catch (Throwable ignored) {
             }
             callback = null;
+            connected = false;
+            current = null;
         }
     }
 

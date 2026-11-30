@@ -13,22 +13,29 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -37,7 +44,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +63,7 @@ import com.tailg.cast.ui.SettingField
 import com.tailg.cast.ui.theme.TailgCastTheme
 import com.tailg.probe.Config
 import com.tailg.probe.ProbeService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
@@ -72,6 +82,7 @@ class LoginActivity : ComponentActivity() {
         setContent {
             TailgCastTheme {
                 LoginFlow(
+                    onCancel = { finish() },
                     onDone = {
                         setResult(RESULT_OK)
                         finish()
@@ -86,11 +97,13 @@ private enum class Step { Phone, Sms }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LoginFlow(onDone: () -> Unit) {
+private fun LoginFlow(
+    onCancel: () -> Unit,
+    onDone: () -> Unit,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val api = remember { CloudLoginApi(Config.load(ctx).cloudBase) }
-    // 和官方 MacCodeUtils.getUniqueDeviceId 一致：2 + nameUUID(Android ID)
     val deviceId = remember {
         val androidId = Settings.Secure.getString(ctx.contentResolver, Settings.Secure.ANDROID_ID)
         if (androidId.isNullOrBlank()) {
@@ -106,6 +119,20 @@ private fun LoginFlow(onDone: () -> Unit) {
     var captcha by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var cooldownSec by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(cooldownSec) {
+        if (cooldownSec > 0) {
+            delay(1000)
+            cooldownSec -= 1
+        }
+    }
+
+    BackHandler(enabled = step == Step.Sms && !captcha && !busy) {
+        step = Step.Phone
+        code = ""
+        error = ""
+    }
 
     if (captcha) {
         CaptchaScreen(
@@ -121,6 +148,7 @@ private fun LoginFlow(onDone: () -> Unit) {
                         val pass = api.sliderVerify(ticket, randstr)
                         api.sendSms(phone, pass)
                         step = Step.Sms
+                        cooldownSec = 60
                         busy = false
                         toast(ctx, "验证码已发送到 ${mask(phone)}")
                     } catch (t: Throwable) {
@@ -141,6 +169,21 @@ private fun LoginFlow(onDone: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    IconButton(
+                        onClick = {
+                            if (step == Step.Sms && !busy) {
+                                step = Step.Phone
+                                code = ""
+                                error = ""
+                            } else {
+                                onCancel()
+                            }
+                        },
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
                 title = {
                     Column {
                         Text("登录台铃账号", fontWeight = FontWeight.SemiBold)
@@ -246,8 +289,10 @@ private fun LoginFlow(onDone: () -> Unit) {
                             error = ""
                             captcha = true
                         },
-                        enabled = !busy,
-                    ) { Text("重新获取") }
+                        enabled = !busy && cooldownSec == 0,
+                    ) {
+                        Text(if (cooldownSec > 0) "${cooldownSec}s 后重发" else "重新获取")
+                    }
                     TextButton(
                         onClick = {
                             step = Step.Phone
@@ -297,7 +342,9 @@ private fun CaptchaScreen(
     onResult: (String, String) -> Unit,
     onError: (String) -> Unit,
 ) {
+    BackHandler { onCancel() }
     val ctx = LocalContext.current
+    var pageLoading by remember { mutableStateOf(true) }
     val webView = remember {
         WebView(ctx).apply {
             settings.javaScriptEnabled = true
@@ -305,7 +352,11 @@ private fun CaptchaScreen(
             settings.javaScriptCanOpenWindowsAutomatically = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    pageLoading = false
+                }
+            }
             webChromeClient = WebChromeClient()
             addJavascriptInterface(
                 CaptchaBridge(deviceId, existingToken, onResult, onError),
@@ -321,7 +372,8 @@ private fun CaptchaScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .navigationBarsPadding(),
     ) {
         Row(
             modifier = Modifier
@@ -337,12 +389,24 @@ private fun CaptchaScreen(
             )
             TextButton(onClick = onCancel) { Text("取消") }
         }
-        AndroidView(
-            factory = { webView },
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-        )
+        ) {
+            AndroidView(
+                factory = { webView },
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (pageLoading) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp)
+                }
+            }
+        }
     }
 }
 

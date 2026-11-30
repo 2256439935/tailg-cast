@@ -1,10 +1,6 @@
 package com.tailg.cast.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,10 +11,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -26,32 +20,31 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
-import com.tailg.cast.CarQr
 import com.tailg.cast.NavAccessibility
 import com.tailg.cast.PrivKitBridge
+import com.tailg.cast.R
 import com.tailg.probe.NavFavorites
 
 @Composable
 fun SettingsPage(
     snap: AppSnapshot,
     onSave: (String, String) -> Unit,
-    onConnectCar: (String, String) -> Unit,
-    onForgetWifi: () -> Unit,
     onCloudToken: (String) -> Unit,
     onClearCloudToken: () -> Unit,
     onLogin: () -> Unit,
+    onOpenCarPair: () -> Unit,
     onOpenNav: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenCar: () -> Unit,
@@ -59,64 +52,31 @@ fun SettingsPage(
     onShareLog: () -> Unit,
 ) {
     val cfg = snap.cfg
-    var ssid by remember(cfg.carSsid) { mutableStateOf(cfg.carSsid) }
-    var pass by remember(cfg.carPass) { mutableStateOf(cfg.carPass) }
     var token by remember { mutableStateOf("") }
     var nickname by remember(cfg.nickname) { mutableStateOf(cfg.nickname) }
     var tuc by remember(cfg.tuc) { mutableStateOf(cfg.tuc) }
     var mac by remember(cfg.mac) { mutableStateOf(cfg.mac) }
     var showCloudDetail by remember { mutableStateOf(false) }
-    var showCarPair by remember { mutableStateOf(false) }
     var showIdentity by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var showAbout by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
 
     val ctx = LocalContext.current
     val appVersion = remember(ctx) {
         runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
-        }.getOrNull() ?: "0.2.0"
+        }.getOrNull() ?: "0.4.0"
     }
     val favCount = remember { NavFavorites.list(ctx).size }
-    val accessibilityOn = NavAccessibility.isEnabled(ctx)
-
-    val scanLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        val text = result.contents
-        if (text.isNullOrBlank()) return@rememberLauncherForActivityResult
-        val info = CarQr.parse(text)
-        if (info == null) {
-            Toast.makeText(
-                ctx,
-                "这个二维码只有下载地址，没有 Wi-Fi 信息；请扫车机 Wi-Fi 页的二维码",
-                Toast.LENGTH_LONG,
-            ).show()
-            return@rememberLauncherForActivityResult
-        }
-        ssid = info.ssid
-        pass = info.password
-        Toast.makeText(ctx, "已识别 ${info.ssid}，正在连接…", Toast.LENGTH_SHORT).show()
-        onConnectCar(info.ssid, info.password)
-    }
-    val cameraPermission = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            scanLauncher.launch(scanOptions())
-        } else {
-            Toast.makeText(ctx, "需要相机权限才能扫码", Toast.LENGTH_SHORT).show()
-        }
-    }
-    fun launchScan() {
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            scanLauncher.launch(scanOptions())
-        } else {
-            cameraPermission.launch(Manifest.permission.CAMERA)
-        }
+    val accessibilityOn by NavAccessibility.enabled.collectAsState()
+    val privConnected by PrivKitBridge.connected.collectAsState()
+    LaunchedEffect(Unit) {
+        NavAccessibility.isEnabled(ctx)
+        PrivKitBridge.isConnected()
     }
 
-    // 1. 台铃账号（用户习惯优先展示账号状态）
+    // 1. 台铃账号
     SectionCard(
         title = "台铃账号",
         icon = Icons.Filled.Lock,
@@ -143,18 +103,18 @@ fun SettingsPage(
         }
         if (cfg.cloudTokenSet) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
+                FilledTonalButton(
                     onClick = onLogin,
                     modifier = Modifier
                         .weight(1f)
                         .height(46.dp),
                 ) { Text("切换 / 重登") }
                 TextButton(
-                    onClick = onClearCloudToken,
+                    onClick = { confirmLogout = true },
                     modifier = Modifier
                         .weight(1f)
                         .height(46.dp),
-                ) { Text("退出登录") }
+                ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
             }
         } else {
             Button(
@@ -174,10 +134,10 @@ fun SettingsPage(
         ) { showCloudDetail = true }
     }
 
-    // 2. 我的车机与连接
+    // 2. 车机与出行（合并原「我的车机」与单行「出行与导航」）
     SectionCard(
-        title = "我的车机",
-        icon = Icons.Filled.Settings,
+        title = "车机与出行",
+        iconPainter = painterResource(R.drawable.ic_nav_scooter),
         helpText = "车机热点名和蓝牙名相同，通常以 TL_ 开头。扫码或填写保存后，连接时系统会弹窗确认，点允许即可。",
     ) {
         ActionRow(
@@ -188,58 +148,81 @@ fun SettingsPage(
                 cfg.carSsid.isNotBlank() -> "已配对"
                 else -> "去配对"
             },
-        ) { showCarPair = true }
+            badgeTone = when {
+                snap.wifiConnected || snap.bleConnected -> PillTone.Ok
+                cfg.carSsid.isNotBlank() -> PillTone.Neutral
+                else -> PillTone.Warn
+            },
+        ) { onOpenCarPair() }
+        ActionRow(
+            title = "常用目的地",
+            subtitle = "已存 $favCount 个 · ${if (accessibilityOn) "自动开始导航已开启" else "手动点击开始导航"}",
+            iconPainter = painterResource(R.drawable.ic_ctrl_navigation),
+            badge = if (accessibilityOn) "全自动" else null,
+            badgeTone = PillTone.Ok,
+        ) { onOpenNav() }
         ActionRow(
             title = "仪表主题与壁纸",
             subtitle = "更换仪表盘皮肤",
+            iconPainter = painterResource(R.drawable.ic_ctrl_theme),
         ) { onOpenTheme() }
         ActionRow(
             title = "仪表控制",
             subtitle = "实时车况、日夜模式、结束导航",
+            icon = Icons.Filled.Build,
         ) { onOpenCar() }
     }
 
-    // 3. 导航与辅助
+    // 3. 系统与权限（合并原单行「授权与权限」与「通用与关于」）
+    val permsReady = privConnected && snap.permissionsOk
     SectionCard(
-        title = "出行与导航",
-        icon = Icons.Filled.Build,
-    ) {
-        ActionRow(
-            title = "常用目的地",
-            subtitle = "已存 $favCount 个 · ${if (accessibilityOn) "自动开始导航已开启" else "手动点击开始导航"}",
-            icon = Icons.Filled.LocationOn,
-        ) { onOpenNav() }
-    }
-
-    // 4. 授权与权限（统一入口）
-    SectionCard(
-        title = "授权与权限",
-        icon = Icons.Filled.Notifications,
+        title = "系统与权限",
+        iconPainter = painterResource(R.drawable.ic_ctrl_shield),
     ) {
         ActionRow(
             title = "授权与权限中心",
             subtitle = PrivKitBridge.statusSummary() + if (snap.permissionsOk) " · 基础权限完整" else " · 有基础权限未授予",
-            badge = if (PrivKitBridge.isConnected() && snap.permissionsOk) "已就绪" else "待配置",
+            badge = if (permsReady) "已就绪" else "待配置",
+            badgeTone = if (permsReady) PillTone.Ok else PillTone.Warn,
         ) { onOpenPermissions() }
-    }
-
-    // 5. 高级与关于
-    SectionCard(
-        title = "通用与关于",
-        icon = Icons.Filled.Info,
-    ) {
         ActionRow(
-            "设备身份",
-            cfg.nickname.ifBlank { "未设置" },
+            title = "设备身份",
+            subtitle = cfg.nickname.ifBlank { "未设置" },
         ) { showIdentity = true }
         ActionRow(
-            "运行日志",
-            "导出与分享最近会话日志",
+            title = "运行日志",
+            subtitle = "导出与分享最近会话日志",
         ) { showLogs = true }
         ActionRow(
-            "关于与免责声明",
-            "王者骑行助手 v$appVersion · 非官方开源工具",
+            title = "关于与免责声明",
+            subtitle = "王者骑行助手 v$appVersion · 非官方开源工具",
+            icon = Icons.Filled.Info,
         ) { showAbout = true }
+    }
+
+    if (confirmLogout) {
+        AlertDialog(
+            onDismissRequest = { confirmLogout = false },
+            title = { Text("确认退出登录？") },
+            text = {
+                Text(
+                    "退出后将清除本机保存的云端登录凭证，车机投屏与蓝牙连接不受影响。",
+                    fontSize = 13.sp,
+                    lineHeight = 20.sp,
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmLogout = false }) { Text("取消") }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmLogout = false
+                        onClearCloudToken()
+                    },
+                ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
+            },
+        )
     }
 
     if (showCloudDetail) {
@@ -247,7 +230,7 @@ fun SettingsPage(
             InfoLine("状态", if (cfg.cloudTokenSet) "已配置" else "未配置")
             InfoLine("登录时间", formatTokenTime(cfg.cloudTokenAt))
             InfoLine("上次检查", formatTokenTime(cfg.cloudTokenCheckedAt))
-            InfoLine("车机 IMEI", cfg.carImei.ifBlank { "刷新车辆状态后自动带出" })
+            InfoLine("车机 IMEI", cfg.carImei.ifBlank { "刷新车辆状态后自动带出" }, copyable = true)
             Text(
                 "手动粘贴 token（兜底）",
                 fontSize = 12.sp,
@@ -274,11 +257,14 @@ fun SettingsPage(
                         .height(46.dp),
                 ) { Text("保存 token") }
                 TextButton(
-                    onClick = onClearCloudToken,
+                    onClick = {
+                        showCloudDetail = false
+                        confirmLogout = true
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .height(46.dp),
-                ) { Text("清除") }
+                ) { Text("退出登录", color = MaterialTheme.colorScheme.error) }
             }
             EmptyHint("云端 v1 token 没有 refresh 接口；App 每 7 天检查一次，只能提前发现过期，不能保证续期。")
         }
@@ -287,7 +273,7 @@ fun SettingsPage(
     if (showIdentity) {
         DetailDialog("身份", onClose = { showIdentity = false }) {
             InfoLine("当前昵称", cfg.nickname.ifBlank { "—" })
-            InfoLine("当前 TUC", cfg.tuc.ifBlank { "—" })
+            InfoLine("当前 TUC", cfg.tuc.ifBlank { "—" }, copyable = true)
             SettingField("昵称", nickname, { nickname = it }, "TL-PROBE")
             SettingField("TUC", tuc, { tuc = it }, "至少 16 字符")
             SettingField("MAC", mac, { mac = it }, "AA:BB:CC:DD:EE:FF")
@@ -375,47 +361,6 @@ fun SettingsPage(
             }
         }
     }
-
-    if (showCarPair) {
-        DetailDialog("车机 Wi-Fi / 蓝牙配对", onClose = { showCarPair = false }) {
-            FilledTonalButton(
-                onClick = { launchScan() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(46.dp),
-            ) { Text("扫车机二维码配对") }
-            SettingField("热点 / 蓝牙名称", ssid, { ssid = it }, "TL_c37282ba633")
-            SettingField("热点密码", pass, { pass = it }, "车机热点密码", password = true)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = {
-                        onConnectCar(ssid.trim(), pass)
-                        showCarPair = false
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp),
-                ) { Text("保存并连接") }
-                FilledTonalButton(
-                    onClick = {
-                        onForgetWifi()
-                        showCarPair = false
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(46.dp),
-                ) { Text("忘记网络") }
-            }
-        }
-    }
-}
-
-private fun scanOptions(): ScanOptions = ScanOptions().apply {
-    setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-    setPrompt("对准车机屏幕上的二维码")
-    setBeepEnabled(false)
-    setOrientationLocked(false)
-    setBarcodeImageEnabled(false)
 }
 
 private fun formatTokenTime(ts: Long): String {

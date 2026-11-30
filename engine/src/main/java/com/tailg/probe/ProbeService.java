@@ -164,10 +164,25 @@ public class ProbeService extends Service {
         super.onTaskRemoved(rootIntent);
     }
 
+    public static volatile boolean keepWifiOnStop = false;
+
     @Override
     public void onDestroy() {
         VIDEO_SINKS.clear();
         running = false;
+        try {
+            BleLink.stop();
+        } catch (Throwable ignored) {
+        }
+        if (keepWifiOnStop) {
+            keepWifiOnStop = false;
+            LogSink.line("WIFI", "保留车机临时 Wi-Fi 供主题上传复用");
+        } else {
+            try {
+                WifiLink.release();
+            } catch (Throwable ignored) {
+            }
+        }
         try {
             if (cast != null) cast.stop();
         } catch (Throwable ignored) {
@@ -753,6 +768,9 @@ public class ProbeService extends Service {
                 LogSink.line("17818<<", "车机产品形态: " + config.productShape);
             } else if (f.type == 1 && f.cmd == 0x15) {
                 LogSink.line("17818<<", "车机语言: " + Codec.be32(f.payload, 0));
+            } else if (f.type == 2 && f.cmd == 1) {
+                // 对齐官方 m5.java / ThemeServer.kt: 收到车机 02 01 心跳立刻回一个 02 01
+                send(out, Codec.frame(2, 1, new byte[0]), "心跳应答 02 01");
             } else if (f.type == 3 && f.cmd == 1) {
                 LogSink.line("17818<<", "type3 状态包 len=" + f.len);
             }

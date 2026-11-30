@@ -44,6 +44,19 @@ data class ConfigView(
     /** root / shizuku；MediaProjection 已从 UI 移除 */
     val backend: String
         get() = if (useRoot && useShizuku) "shizuku" else "root"
+
+    val castMode: CastMode
+        get() = when {
+            carlifeMode -> CastMode.CARLIFE
+            amapCarUi -> CastMode.UCAR
+            else -> CastMode.STANDARD
+        }
+}
+
+enum class CastMode(val label: String, val hint: String) {
+    STANDARD("虚拟屏", "在独立虚拟屏启动标准版地图，兼容性最佳"),
+    UCAR("精简车机", "启动高德 / 百度精简车机版界面，免 Root 无广告"),
+    CARLIFE("CarLife", "转发本机 Car+ 车联画面（已 Root 可自动拉起）"),
 }
 
 data class AppSnapshot(

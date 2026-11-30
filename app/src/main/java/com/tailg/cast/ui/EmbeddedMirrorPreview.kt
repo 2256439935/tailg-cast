@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,18 +108,21 @@ fun EmbeddedMirrorPreview(
     ) {
         val baseH = maxWidth / aspect
         val viewW = maxWidth * safeZoom
-        val viewH = baseH * safeZoom
+        val rawViewH = baseH * safeZoom
+        val boxH = minOf(rawViewH, 320.dp)
         val offsetX = -(viewW - maxWidth) * safePan
+        val offsetY = -(rawViewH - boxH) / 2f
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(viewH),
+                .height(boxH)
+                .clipToBounds(),
         ) {
             AndroidView(
                 modifier = Modifier
                     .requiredWidth(viewW)
-                    .height(viewH)
-                    .offset(x = offsetX),
+                    .requiredHeight(rawViewH)
+                    .offset(x = offsetX, y = offsetY),
                 factory = { context ->
                 var lastMoveAt = 0L
                 TextureView(context).apply {

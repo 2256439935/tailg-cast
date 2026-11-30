@@ -20,20 +20,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tailg.cast.ui.theme.TailgTheme
 import java.util.Locale
 
 /** 顶栏右上角的连接状态胶囊，点开是完整连接详情。 */
 @Composable
 fun ConnectionBadge(snap: AppSnapshot, onClick: () -> Unit) {
+    val sem = TailgTheme.colors
     val color = when {
-        snap.casting -> OkGreen
-        snap.carConnected -> OkGreen
-        snap.bleConnected -> OkGreen
-        snap.serviceRunning -> WarnAmber
-        else -> MutedDot
+        snap.casting -> sem.ok
+        snap.carConnected -> sem.ok
+        snap.bleConnected -> sem.ok
+        snap.serviceRunning -> sem.warn
+        else -> sem.mutedDot
     }
     val label = when {
         snap.casting -> "投屏中"
@@ -47,6 +50,7 @@ fun ConnectionBadge(snap: AppSnapshot, onClick: () -> Unit) {
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
         modifier = Modifier
             .padding(end = 8.dp)
+            .clip(RoundedCornerShape(50))
             .clickable(onClick = onClick),
     ) {
         Row(
@@ -72,10 +76,13 @@ fun ConnectionBadge(snap: AppSnapshot, onClick: () -> Unit) {
 @Composable
 fun ConnectionDialog(
     snap: AppSnapshot,
+    showGoCast: Boolean = true,
     onClose: () -> Unit,
     onGoCast: () -> Unit,
     onOpenCar: () -> Unit,
 ) {
+    val hasCarTelemetry = snap.carConnected || snap.bleConnected
+
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("连接状态") },
@@ -90,7 +97,7 @@ fun ConnectionDialog(
                     snap.serviceRunning,
                 )
                 StatusLine(
-                    "17818 控制口",
+                    "控制通道 (17818)",
                     when {
                         snap.carConnected -> "已连接"
                         snap.serviceRunning -> "监听中，等车机"
@@ -109,7 +116,7 @@ fun ConnectionDialog(
                     snap.wifiConnected,
                 )
                 StatusLine(
-                    "15456 投屏",
+                    "画面投屏 (15456)",
                     when {
                         snap.casting -> "推流中"
                         snap.serviceRunning -> "待开始"
@@ -127,13 +134,15 @@ fun ConnectionDialog(
                     snap.serviceRunning && !snap.portConflict,
                     warn = snap.portConflict,
                 )
-                InfoLine("车机版本", snap.carVersion.ifBlank { "—" })
-                InfoLine("车机 MAC", snap.carMac.ifBlank { "—" })
-                InfoLine("车机电量", if (snap.carBattery >= 0) "${snap.carBattery}%" else "—")
-                InfoLine("车机续航", if (snap.carEndurance >= 0) "${snap.carEndurance} km" else "—")
-                InfoLine("车机总里程", if (snap.carMileage >= 0) "${snap.carMileage} km" else "—")
-                InfoLine("车机胎压", if (snap.carTire >= 0) "${snap.carTire}" else "—")
-                if (snap.carRide.isNotBlank()) InfoLine("骑行数据", snap.carRide)
+                if (hasCarTelemetry) {
+                    if (snap.carVersion.isNotBlank()) InfoLine("车机版本", snap.carVersion)
+                    if (snap.carMac.isNotBlank()) InfoLine("车机 MAC", snap.carMac)
+                    if (snap.carBattery >= 0) InfoLine("车机电量", "${snap.carBattery}%")
+                    if (snap.carEndurance >= 0) InfoLine("车机续航", "${snap.carEndurance} km")
+                    if (snap.carMileage >= 0) InfoLine("车机总里程", "${snap.carMileage} km")
+                    if (snap.carTire >= 0) InfoLine("车机胎压", "${snap.carTire}")
+                    if (snap.carRide.isNotBlank()) InfoLine("骑行数据", snap.carRide)
+                }
                 if (snap.lastNavi.isNotBlank()) InfoLine("最近导航", snap.lastNavi)
                 if (snap.serviceRunning) {
                     InfoLine(
@@ -150,22 +159,22 @@ fun ConnectionDialog(
                     )
                 }
                 ActionRow(
-                    "车机控制",
-                    "本地 17818 查询、日夜模式、结束车机导航",
+                    "仪表控制",
+                    "实时车况、日夜模式与结束导航",
                 ) { onOpenCar() }
-                Text(
-                    "右上角状态点随时可以打开这里；各页只保留各自的操作。",
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         },
-        confirmButton = {
-            TextButton(onClick = onGoCast) { Text("去投屏") }
+        dismissButton = if (showGoCast) {
+            { TextButton(onClick = onClose) { Text("关闭") } }
+        } else {
+            null
         },
-        dismissButton = {
-            TextButton(onClick = onClose) { Text("关闭") }
+        confirmButton = {
+            if (showGoCast) {
+                TextButton(onClick = onGoCast) { Text("去投屏") }
+            } else {
+                TextButton(onClick = onClose) { Text("关闭") }
+            }
         },
     )
 }
