@@ -1,17 +1,22 @@
 package com.tailg.probe;
+
 public class Config {
     public static final int REV_PORT_VIDEO = 15456;
     public static final int REV_PORT_HEART = 15457;
     public static final int REV_PORT_BIZ = 17818;
+
     public enum ProductShape {
         T4(4, 480, 272),
         T7(7, 1024, 600);
+
         public final int shapeId, width, height;
         ProductShape(int id, int w, int h){
             shapeId=id;width=w;height=h;
         }
     }
+
     public enum EncoderType { JPEG, H264 }
+
     public enum CastPreset {
         TAILG_43_INCH(
                 "台铃4.3寸正向",
@@ -29,12 +34,14 @@ public class Config {
                 "192.168.7.1",
                 true
         );
+
         public final String name;
         public final int width,height,fps,bitrate;
         public final EncoderType encoderType;
         public final ProductShape shape;
         public final String defaultGateway;
         public final boolean isReverseMode;
+
         CastPreset(String name,int w,int h,int fps,int br,EncoderType e,ProductShape s,String gw,boolean rev){
             this.name=name;
             this.width=w;
