@@ -93,6 +93,13 @@ public class ProbeService extends Service {
         instance = this;
         createChannel();
         startAsForeground();
+        if (mCurrentPreset.isReverseMode) {
+    mReverseService = new ReverseTailgService(this, mCurrentPreset);
+    mReverseService.start();
+} else {
+    startOldConnect();
+}
+
         config = Config.load(this);
         LogSink.rawCapture = config.rawCapture;
         cast = new CastEngine(this, config, new CastEngine.Listener() {
