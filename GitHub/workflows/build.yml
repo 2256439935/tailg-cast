@@ -1,5 +1,4 @@
-name: Build Tailg-Cast APK
-
+name: Build Tailg-Cast 苍穹7寸版
 on:
   push:
     branches: [ main, master ]
@@ -9,22 +8,23 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout source
+        uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Setup JDK17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Grant execute permission
-        run: chmod +x ./gradlew
+      - name: Grant gradlew permission
+        run: chmod +x gradlew
 
       - name: Build Release APK
         run: ./gradlew assembleRelease
 
-      - name: Upload APK Artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Tailg-Cast-苍穹7寸专用版
+          name: TailgCast-苍穹26X-7inch
           path: app/build/outputs/apk/release/*.apk
